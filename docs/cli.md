@@ -440,12 +440,12 @@ See [Alert Rules](alert-rules.md) for how to write rules.
 - `tool`, `tool_version` and `product` name the tool. `product` is `cja`.
 - `ok` is true when a credential was found and there is no problem.
 - `profile` is the name of the profile in use, or null.
-- `sources` lists every source that holds a credential field, highest first. Each one has `kind`, `name`, `path`, `used`, `fields` and `skipped`. `fields` holds the names of the fields and never their values. A source with only some of the fields has `skipped` set to `partial` and a `missing` list.
+- `sources` lists every source that the tool read and that holds a credential field, highest first. When `--profile` or a credential in the `-c` file is used, the tool does not read the profile that `CJA_PROFILE` names, so that profile is not listed. Each one has `kind`, `name`, `path`, `used`, `fields` and `skipped`. `fields` holds the names of the fields and never their values. A source with only some of the fields has `skipped` set to `partial` and a `missing` list.
 - `credential` holds `org_id`, the masked `client_id`, `secret_set` and `scopes`.
 - `problems` lists what is wrong. Each one has a `code` and a `message`. The codes are `no_credential`, `partial_source`, `profile_not_found`, `invalid_profile_name` and `profile_and_config_both_given`.
 - `notices` is always an empty list in this tool.
 
-`cli config` exits 0 when it finds no credential, and `ok` is false. It exits 1 when the lookup fails, e.g. when a profile does not exist. With `-F json` it still writes the document on stdout before it exits 1.
+`cli config` exits 0 only when `ok` is true. It exits 1 when `ok` is false, e.g. when it finds no credential or when a profile does not exist. With `-F json` it still writes the document on stdout before it exits 1.
 
 `cli verify` tests the credential in two steps and reports each one:
 
