@@ -9,7 +9,7 @@ from urllib.parse import quote, quote_plus, urlparse
 import httpx
 
 from .config import CJASettings
-from .credentials import NO_CREDENTIAL
+from .credentials import NO_CREDENTIAL, mask_client_id
 from .models import TokenInfo
 
 logger = logging.getLogger(__name__)
@@ -46,16 +46,30 @@ class AuthenticationError(Exception):
         self.detail = detail or message[:200]
 
 
-def _redact(text: str, secret: str = "") -> str:
-    """``text`` without a client secret, cut to 200 characters.
+def _forms(value: str) -> set[str]:
+    """``value`` as it is and in the two forms a URL or a request body holds it."""
+    return {value, quote_plus(value), quote(value, safe="")} - {""}
 
-    ``secret`` is the secret that was sent. It is removed wherever the answer repeats it,
-    as it is and in the form a request body holds it.
+
+def redact(text: str, secrets: tuple[str, ...] = (), client_id: str = "") -> str:
+    """``text`` with each of ``secrets`` removed and ``client_id`` masked.
+
+    A secret is removed wherever the text repeats it, as it is and in the form a request
+    body holds it. The whole secret goes first: a secret can hold ``&`` or a space, and
+    the ``client_secret=`` pattern stops there.
     """
-    text = re.sub(r"client_secret=[^&\s]+", "client_secret=***", text)
-    for form in {secret, quote_plus(secret), quote(secret, safe="")} - {""}:
+    forms = {form for secret in secrets for form in _forms(secret)}
+    for form in sorted(forms, key=len, reverse=True):
         text = text.replace(form, "***")
-    return text[:200]
+    text = re.sub(r"client_secret=[^&\s]+", "client_secret=***", text)
+    for form in sorted(_forms(client_id), key=len, reverse=True):
+        text = text.replace(form, mask_client_id(client_id))
+    return text
+
+
+def _redact(text: str, secret: str = "", client_id: str = "") -> str:
+    """``text`` without the client secret and with the client ID masked, cut to 200."""
+    return redact(text, (secret,), client_id)[:200]
 
 
 def sign_in_code(error_code: str, description: str) -> str:
@@ -139,7 +153,9 @@ class TokenManager:
                 try:
                     expires_in = int(token_data.get("expires_in", 86400))
                 except (ValueError, TypeError, OverflowError):
-                    raise AuthenticationError("IMS response had an unreadable expires_in") from None
+                    raise AuthenticationError(
+                        "IMS response had an unreadable expires_in", code="unreachable"
+                    ) from None
                 try:
                     return TokenInfo(
                         access_token=token_data["access_token"],
@@ -147,7 +163,9 @@ class TokenManager:
                         expires_in=expires_in,
                     )
                 except (KeyError, ValueError, TypeError, AttributeError):
-                    raise AuthenticationError("IMS response had no access_token") from None
+                    raise AuthenticationError(
+                        "IMS response had no access_token", code="unreachable"
+                    ) from None
         except httpx.HTTPStatusError as e:
             error_detail, code, detail = self._parse_oauth_error(e)
             status = e.response.status_code
@@ -156,7 +174,7 @@ class TokenManager:
                 transient=status == 429 or status >= 500,
                 code=code,
                 detail=detail,
-            ) from e
+            ) from None  # the httpx error holds the request, and the request holds the secret
         except httpx.RequestError as e:
             host = urlparse(token_url).hostname or token_url
             raise AuthenticationError(
@@ -164,22 +182,23 @@ class TokenManager:
                 transient=True,
                 network=True,
                 code="unreachable",
-            ) from e
+            ) from None
 
     def _parse_oauth_error(self, e: httpx.HTTPStatusError) -> tuple[str, str, str]:
         """Parse an OAuth error answer: a helpful message, the code, and Adobe's own text."""
         secret = self.settings.secret.get_secret_value()
+        client_id = self.settings.client_id
         try:
             error_data = e.response.json()
             raw_code = str(error_data.get("error", ""))
             raw_desc = str(error_data.get("error_description", ""))
             # The code is found from Adobe's own text, before any of it is removed.
             code = sign_in_code(raw_code, raw_desc)
-            error_code = _redact(raw_code, secret)[:100]
-            error_desc = _redact(raw_desc, secret)
+            error_code = _redact(raw_code, secret, client_id)[:100]
+            error_desc = _redact(raw_desc, secret, client_id)
         except Exception:
             status = e.response.status_code
-            body = _redact(e.response.text, secret)
+            body = _redact(e.response.text, secret, client_id)
             if status == 401:
                 text = "401 Unauthorized: Check that credentials are current and not regenerated."
             elif status == 403:

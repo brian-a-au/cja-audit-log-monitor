@@ -915,3 +915,31 @@ class TestClientEdges:
             assert client.get_component_logs("p-1", "NOPE") == []
         assert "component" not in httpx_mock.get_requests()[-1].url.params
         assert "Unknown component type: NOPE" in caplog.text
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_an_api_error_body_shows_no_token_and_masks_the_client_id(
+    httpx_mock: HTTPXMock, sample_settings: CJASettings, as_json: bool
+) -> None:
+    client_id = "aaaa1111bbbb2222cccc3333dddd4444"
+    token = "fake-token-not-a-credential-0001"
+    settings = sample_settings.model_copy(update={"client_id": client_id})
+    httpx_mock.add_response(
+        url="https://ims-na1.adobelogin.com/ims/token/v3",
+        json={"access_token": token, "expires_in": 3600},
+    )
+    text = f"Api Key {client_id} is invalid for Authorization: Bearer {token}"
+    answer = {"json": {"errorDescription": text}} if as_json else {"text": text}
+    httpx_mock.add_response(url=re.compile(r"https://cja\.adobe\.io/.*"), status_code=403, **answer)
+    with AuditLogsClient(settings) as client:
+        with pytest.raises(APIError) as info:
+            client.get_logs(AuditLogQuery(page_size=1))
+        assert "is invalid" in str(info.value)
+        assert token not in str(info.value)
+        assert "1111bbbb" not in str(info.value)
+        assert token not in str(info.value.response)
+        assert info.value.__cause__ is None
+
+        result = client.verify_connection()
+    assert token not in str(result)
+    assert "1111bbbb" not in str(result["error"])

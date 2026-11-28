@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from .auth import TokenManager
+from .auth import TokenManager, redact
 from .config import CJASettings
 from .models import AuditLogEntry, AuditLogQuery, AuditLogResponse, ComponentType
 
@@ -259,14 +259,19 @@ class AuditLogsClient:
                 except Exception:
                     error_detail = e.response.text
 
-                detail_text = str(error_detail)
+                # A gateway can repeat the request headers in its answer. The httpx error
+                # holds the request, and so the token, so it is not chained.
+                token = headers.get("Authorization", "").removeprefix("Bearer ")
+                secret = self.settings.secret.get_secret_value()
+                detail_text = redact(str(error_detail), (token, secret), self.settings.client_id)
+                status = e.response.status_code
                 if len(detail_text) > 300:
                     detail_text = detail_text[:299] + "\u2026"
                 raise APIError(
-                    f"API request failed: {e.response.status_code} - {detail_text}",
-                    status_code=e.response.status_code,
-                    response=error_detail,
-                ) from e
+                    f"API request failed: {status} - {detail_text}",
+                    status_code=status,
+                    response=detail_text,
+                ) from None
 
             except RuntimeError as e:
                 # httpx refuses a client closed between the lookup and the send.
