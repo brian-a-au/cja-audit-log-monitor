@@ -287,10 +287,10 @@ def _read_config_file(config_path: Path) -> dict[str, Any]:
         return ConfigError(f"{config_path}: {problem}", f"{config_path.name}: {problem}")
 
     try:
-        # Asked first: on Windows, opening a folder fails with "permission denied".
+        warn_if_not_private(config_path)
+        # Asked before the open: on Windows, opening a folder fails with "permission denied".
         if config_path.is_dir():
             raise IsADirectoryError
-        warn_if_not_private(config_path)
         with open(config_path, encoding="utf-8") as f:
             yaml_config = yaml.safe_load(f)
     except yaml.YAMLError as e:
