@@ -1,6 +1,7 @@
 """Tests for configuration module."""
 
 import logging
+import re
 import stat
 import sys
 from pathlib import Path
@@ -103,8 +104,9 @@ class TestLoadConfig:
 
     def test_load_nonexistent_file(self) -> None:
         """A config file that was named and does not exist is an error, not the defaults."""
-        with pytest.raises(ConfigError, match=r"^/nonexistent/config\.yaml: does not exist"):
-            load_config(Path("/nonexistent/config.yaml"))
+        path = Path("/nonexistent/config.yaml")
+        with pytest.raises(ConfigError, match=rf"^{re.escape(str(path))}: does not exist"):
+            load_config(path)
 
     def test_load_empty_file(self) -> None:
         """Test loading empty config file uses defaults."""
@@ -392,12 +394,16 @@ class TestAlertRuleConfig:
         assert "input_value" not in str(excinfo.value)
 
 
-def test_no_config_mistake_crashes_or_leaks(bad_config) -> None:
+def test_no_config_mistake_crashes_or_leaks(bad_config, request) -> None:
     """Review Focus 2: every config mistake is a ConfigError that shows no secret."""
     from .conftest import SECRET_MARK
 
     with pytest.raises(ConfigError) as info:
         load_config(bad_config)
+    # These two must fail on the setting that is not JSON, not earlier in the lookup.
+    not_json = {"env-json": "notifications", "dotenv-json": "alert_rules"}
+    if field := not_json.get(request.node.callspec.id):
+        assert str(info.value) == f"environment or .env: {field}: not valid JSON"
     assert SECRET_MARK not in str(info.value)
     assert SECRET_MARK not in info.value.summary
     assert "\n" not in info.value.summary
@@ -544,6 +550,17 @@ class TestNamedConfigFileMustExist:
         with pytest.raises(ConfigError, match="is a folder, not a file"):
             load_config(tmp_path)
         assert "chmod 600" not in caplog.text  # that advice is for a file
+
+    def test_a_folder_that_cannot_be_opened_is_still_a_folder(self, tmp_path, monkeypatch) -> None:
+        """On Windows, opening a folder fails with PermissionError."""
+        from cja_audit_log_monitor import config
+
+        def refuse(*args, **kwargs):
+            raise PermissionError
+
+        monkeypatch.setattr(config, "open", refuse, raising=False)
+        with pytest.raises(ConfigError, match="is a folder, not a file"):
+            load_config(tmp_path)
 
     def test_a_missing_file_in_the_variable_is_an_error(self, tmp_path, monkeypatch) -> None:
         missing = tmp_path / "missing.yaml"

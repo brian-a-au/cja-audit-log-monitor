@@ -11,3 +11,6 @@
 - The client ID is now shown as its first 4 and last 4 characters, e.g. `aaaa****4444`, in `cli config` and in the TUI config view. Before, `cli config` showed the first 8 characters and the TUI showed the first 12. A client ID of 8 characters or fewer shows as `****`.
 - The "OAuth not configured" error now lists every way to give a credential.
 - **Breaking.** `cli config` now exits with 1 when the tool found no credential, in the text format and in JSON. Before, it exited with 0. The exit code is now 0 only when the JSON document says `"ok": true`.
+- **Breaking.** A credential field in `.env` that refers to another variable, e.g. `SECRET=${MY_SECRET}`, is no longer filled in from that variable. The tool reads the text as written. To fix it, write the value itself in `.env`, or set `SECRET` in the environment.
+- The environment variable with the upper case name, e.g. `SECRET`, now always wins over a variable with the same name in another case, e.g. `secret`. Before, the one that came later in the environment won, and an empty one could hide the other.
+- A sign-in answer with status 200 that holds a token the tool cannot read now has the code `unreachable` in `cli verify`, as an answer with no token already had. Before, the code was `sign_in_failed`.

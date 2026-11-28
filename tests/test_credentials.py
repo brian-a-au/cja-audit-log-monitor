@@ -21,6 +21,7 @@ from cja_audit_log_monitor.credentials import (
 )
 from cja_audit_log_monitor.tui.app import CJAAuditApp
 from cja_audit_log_monitor.tui.state import AppState
+from cja_audit_log_monitor.utils import display_path
 
 from .test_standard_cases import assert_shape
 
@@ -260,7 +261,7 @@ class TestProfiles:
         with pytest.raises(CredentialError) as info:
             load_config(profile="missing")
         assert info.value.code == "profile_not_found"
-        assert "~/.cja/orgs/missing/config.json does not exist" in str(info.value)
+        assert f"{display_path(profile_path('missing'))} does not exist" in str(info.value)
 
     def test_a_missing_profile_in_the_variable_is_an_error(self, monkeypatch) -> None:
         set_env(monkeypatch, B)
@@ -364,8 +365,7 @@ class TestConfigCommand:
         write_dotenv(B)
         result = CliRunner().invoke(main, ["--profile", "prod", "cli", "config"])
         assert result.exit_code == 0, result.output
-        shown = str(path).replace(str(Path.home()), "~")
-        assert f"Credential source: profile prod ({shown})" in result.stdout
+        assert f"Credential source: profile prod ({display_path(path)})" in result.stdout
         assert "Client ID: aaaa****4444" in result.stdout
         assert "Secret: ****" in result.stdout
         assert f"Scopes: {A['scopes']}" in result.stdout
@@ -411,7 +411,7 @@ class TestConfigCommand:
                 {
                     "kind": "dotenv",
                     "name": ".env file",
-                    "path": str(Path(".env").absolute()).replace(str(Path.home()), "~"),
+                    "path": display_path(Path(".env").absolute()),
                     "used": False,
                     "fields": list(A),
                     "skipped": "lower_priority",
@@ -520,7 +520,7 @@ class TestVerifyCommand:
             "Connection successful",
             "  Sign-in: ok",
             "  Log fetch: ok",
-            "  Credential: profile prod (~/.cja/orgs/prod/config.json)",
+            f"  Credential: profile prod ({display_path(profile_path('prod'))})",
             f"  Organization: {A['org_id']}",
             "  Total logs available: 12",
         ):
@@ -714,3 +714,31 @@ class TestTui:
         state = AppState(profile="missing")
         assert not state.settings.is_oauth_configured()
         assert "profile 'missing' was not found" in (state.config_error_summary or "")
+
+
+class TestReviewFixes:
+    def test_dotenv_values_are_read_as_written(self, monkeypatch) -> None:
+        """A ``${NAME}`` in .env is not replaced from the environment or from the file."""
+        monkeypatch.setenv("OTHER_SECRET", "from-the-environment")
+        write_dotenv({**A, "secret": "abc${OTHER_SECRET}def${ORG_ID}"})
+        settings = load_config()
+        assert settings.secret.get_secret_value() == "abc${OTHER_SECRET}def${ORG_ID}"
+
+    @pytest.mark.skipif("sys.platform == 'win32'", reason="names differ only by case")
+    @pytest.mark.parametrize("value", ["", "another-value"])
+    def test_a_lower_case_variable_does_not_replace_the_real_one(
+        self, monkeypatch, value: str
+    ) -> None:
+        set_env(monkeypatch, A)
+        monkeypatch.setenv("secret", value)
+        assert load_config().secret.get_secret_value() == A["secret"]
+
+    def test_a_dotenv_file_that_goes_away_is_a_config_error(self, monkeypatch) -> None:
+        from cja_audit_log_monitor import credentials
+
+        write_dotenv(A)
+        monkeypatch.setattr(
+            credentials, "warn_if_not_private", MagicMock(side_effect=FileNotFoundError())
+        )
+        with pytest.raises(ConfigError, match=r"^\.env cannot be read"):
+            load_config()

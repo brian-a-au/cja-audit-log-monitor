@@ -271,17 +271,30 @@ def _read_dotenv() -> Source:
     values: dict[str, Any] = {}
     if path.is_file():
         try:
-            raw = dotenv_values(path, encoding="utf-8")
+            # Each value is read as written: a ``${NAME}`` in it is not replaced, so no
+            # field comes from the environment or from another line.
+            raw = dotenv_values(path, encoding="utf-8", interpolate=False)
+            values = credential_values({key.lower(): value for key, value in raw.items()})
+            if values:
+                warn_if_not_private(path)
         except UnicodeDecodeError:
             text = ".env is not UTF-8 text"
             raise ConfigError(text, text) from None
         except OSError as e:
             text = f".env cannot be read ({e.strerror or type(e).__name__})"
             raise ConfigError(text, text) from None
-        values = credential_values({key.lower(): value for key, value in raw.items()})
-        if values:
-            warn_if_not_private(path)
     return Source(kind="dotenv", name=".env file", path=path.absolute(), values=values)
+
+
+def _environment_values() -> dict[str, Any]:
+    """The credential fields that the environment sets.
+
+    The upper case name, e.g. ``SECRET``, wins. A name in another case is read only when
+    the upper case name is not set, so a variable named ``secret`` cannot replace it.
+    """
+    values = credential_values({key.lower(): value for key, value in os.environ.items()})
+    exact = {name: os.environ.get(name.upper()) for name in CREDENTIAL_FIELDS}
+    return credential_values({**values, **credential_values(exact)})
 
 
 def _find_sources(
@@ -306,7 +319,7 @@ def _find_sources(
     environment = Source(
         kind="environment",
         name="environment variables",
-        values=credential_values({key.lower(): value for key, value in os.environ.items()}),
+        values=_environment_values(),
     )
     lower = [environment, _read_dotenv()]
     if not config_is_flag:

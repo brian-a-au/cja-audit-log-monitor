@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -348,6 +349,8 @@ def test_case(case: dict[str, Any], monkeypatch, tmp_path, caplog, httpx_mock) -
         pytest.skip("the case is for another product or tool")
     if _unsupported(case):
         pytest.skip("the tool has no such command")
+    if case["rule"] == "L1.3" and sys.platform == "win32":
+        pytest.skip("file modes are POSIX only")
     given, expect = case["given"], case["expect"]
 
     # Pure input and output pairs.

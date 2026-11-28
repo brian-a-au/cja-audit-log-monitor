@@ -265,17 +265,31 @@ def _bad_unreadable(tmp_path, monkeypatch):
     return path
 
 
+# A whole credential, so the lookup passes and the load goes on to the other settings.
+_CREDENTIAL = {
+    "org_id": "A1B2C3D4E5F6A7B8C9D0E1F2@AdobeOrg",
+    "client_id": "aaaa1111bbbb2222cccc3333dddd4444",
+    "secret": SECRET_MARK,
+    "scopes": "openid,AdobeID",
+}
+
+
 def _bad_env_json(tmp_path, monkeypatch):
     path = tmp_path / "config.yaml"
-    path.write_text(f"secret: {SECRET_MARK}\n")
+    path.write_text("".join(f"{name}: {value}\n" for name, value in _CREDENTIAL.items()))
     path.chmod(0o600)
     monkeypatch.setenv("NOTIFICATIONS", "{")
     return path
 
 
 def _bad_dotenv_json(tmp_path, monkeypatch):
-    (tmp_path / ".env").write_text(f"SECRET={SECRET_MARK}\nALERT_RULES=[\n")
-    return tmp_path / "config.yaml"
+    env_file = tmp_path / ".env"
+    lines = [f"{name.upper()}={value}\n" for name, value in _CREDENTIAL.items()]
+    env_file.write_text("".join(lines) + "ALERT_RULES=[\n")
+    env_file.chmod(0o600)
+    path = tmp_path / "config.yaml"
+    path.write_text("")
+    return path
 
 
 def _bad_deep_nesting(tmp_path, monkeypatch):

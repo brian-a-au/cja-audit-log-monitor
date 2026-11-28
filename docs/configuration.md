@@ -57,7 +57,7 @@ If you work from a clone of the repository, copy `.env.example` to `.env` and fi
 
 The variable names have no prefix, and case does not matter. `ORG_ID` must end with `@AdobeOrg`.
 
-The tool reads `.env` only from the folder you run it in. It does not look in parent folders, and it does not copy the values into the environment.
+The tool reads `.env` only from the folder you run it in. It does not look in parent folders, and it does not copy the values into the environment. It reads each of the four credential values as written, so a reference to another variable, e.g. `${MY_SECRET}`, is not filled in.
 
 ### Profiles
 
