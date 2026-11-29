@@ -735,6 +735,50 @@ class TestVerifyCommand:
         assert "try later The cause can be at Adobe" in shown or "busy The cause can be" in shown
         assert "Sign-in: failed (sign_in_failed). Read the message. For HTTP 429" in shown
 
+    @pytest.mark.parametrize("status", [429, 500, 503])
+    @pytest.mark.parametrize(
+        ("body", "adobe_text"),
+        [
+            ({"error": "invalid_client", "error_description": "invalid client_secret"}, "secret"),
+            ({"error": "invalid_client", "error_description": "unknown client"}, "unknown"),
+            ({"error": "invalid_scope", "error_description": "scope not allowed"}, "scope not"),
+        ],
+    )
+    def test_a_busy_sign_in_does_not_blame_the_credential(
+        self, monkeypatch, httpx_mock, status: int, body, adobe_text: str
+    ) -> None:
+        """The status decides first: a 429 or 5xx is sign_in_failed whatever the body says."""
+        monkeypatch.setattr("cja_audit_log_monitor.client.time.sleep", lambda s: None)
+        set_env(monkeypatch, A)
+        httpx_mock.add_response(url=IMS, status_code=status, json=body, is_reusable=True)
+        result = CliRunner().invoke(main, ["cli", "verify", "-F", "json"])
+        assert result.exit_code == 1
+        step = json.loads(result.stdout)["sign_in"]
+        assert (step["ok"], step["code"]) == (False, "sign_in_failed")
+        assert step["message"] == (
+            f"HTTP {status}: {body['error_description']} "
+            "The cause can be at Adobe, so wait a few minutes and try again."
+        )
+        assert adobe_text in step["message"]
+
+        text = CliRunner().invoke(main, ["cli", "verify"])
+        assert text.exit_code == 1
+        shown = " ".join(text.stdout.split())
+        assert "Sign-in: failed (sign_in_failed). Read the message. For HTTP 429" in shown
+        assert f"OAuth error ({status}): {body['error']} - {body['error_description']}" in shown
+        assert "The cause can be at Adobe" in shown
+        for blame in ("Check that CLIENT_ID and SECRET", "Copy SCOPES exactly"):
+            assert blame not in shown
+
+        other = CliRunner().invoke(main, ["cli", "list"])
+        assert other.exit_code == 1
+        error = " ".join(other.stderr.split())
+        assert f"Authentication error: OAuth error ({status}): {body['error']}" in error
+        assert "The cause can be at Adobe" in error
+        for blame in ("Check that CLIENT_ID and SECRET", "Copy SCOPES exactly"):
+            assert blame not in error
+        assert A["secret"] not in result.output + text.output + other.output
+
     @pytest.mark.parametrize(
         ("answer", "code", "reason"),
         [
