@@ -68,8 +68,8 @@ def is_ims_user_id(value: str) -> bool:
 
 
 # C0 controls except tab and line feed, DEL, the C1 controls (which include CSI), and lone
-# surrogates, which no output encoding can write.
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+# surrogates, which no output encoding can write. The lookahead leaves out tab and line feed.
+_CONTROL = re.compile("(?![\t\n])[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
 def printable(text: str) -> str:

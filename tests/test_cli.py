@@ -52,10 +52,10 @@ class TestMainGroup:
         """__version__ matches the installed metadata and --version prints it."""
         from importlib.metadata import version
 
-        import cja_audit_log_monitor
+        from cja_audit_log_monitor import __version__
 
         installed = version("cja-audit-log-monitor")
-        assert cja_audit_log_monitor.__version__ == installed
+        assert __version__ == installed
         result = runner.invoke(main, ["--version"])
         assert result.exit_code == 0
         assert installed in result.output
@@ -2649,8 +2649,8 @@ class TestSmallCliBehaviours:
             )
 
         class PagedClient(AuditLogsClient):
-            def __init__(self) -> None:  # no network, no settings
-                pass
+            def __init__(self) -> None:  # no network: get_logs below answers every page
+                super().__init__(_settings(), MagicMock())
 
             def __enter__(self):
                 return self

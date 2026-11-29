@@ -1,0 +1,15 @@
+name: "cja-audit-log-monitor CodeQL configuration"
+
+# Turn off one import-style query from the security-and-quality suite, as
+# aa_auto_sdr does.
+#
+# py/import-and-import-from flags a module that is imported with both
+# `import x` and `from x import y`. That is a style choice, not a bug. The
+# tests use it on purpose, e.g., tests/test_monitor.py imports names from
+# cja_audit_log_monitor.monitor and also imports the module itself, so that
+# monkeypatch can set a value on the module.
+#
+# Every other security and quality query still runs.
+query-filters:
+  - exclude:
+      id: py/import-and-import-from

@@ -47,7 +47,6 @@ NO_CREDENTIAL = (
 )
 
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-_PROFILE_KINDS = ("flag_profile", "profile_variable")
 _VARIABLE_KINDS = ("environment", "dotenv")
 
 
