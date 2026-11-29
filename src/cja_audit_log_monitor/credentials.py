@@ -227,8 +227,12 @@ def credential_values(data: dict[str, Any]) -> dict[str, Any]:
     return {name: data[name] for name in CREDENTIAL_FIELDS if _is_set(name, data.get(name))}
 
 
-def _read_profile(name: str, kind: str) -> Source:
-    """Read profile ``name``. The file is never written."""
+def _read_profile(name: str, kind: str, *, warn: bool = True) -> Source:
+    """Read profile ``name``. The file is never written.
+
+    ``warn`` is false for a profile that is only listed and not used. Then the file
+    gives no warning.
+    """
     path = profile_path(name)
     where = display_path(path)
     if not path.is_file():
@@ -241,7 +245,8 @@ def _read_profile(name: str, kind: str) -> Source:
 
     # Each error is raised ``from None``, so a traceback never carries the file's content.
     try:
-        warn_if_not_private(path)
+        if warn:
+            warn_if_not_private(path)
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError as e:
         raise fail(f"cannot be read ({e.strerror or type(e).__name__})") from None
@@ -250,7 +255,7 @@ def _read_profile(name: str, kind: str) -> Source:
     if not isinstance(data, dict):
         raise fail("expected a JSON object at the top level")
     for key in data:
-        if key in CREDENTIAL_FIELDS or key == "sandbox":
+        if key in CREDENTIAL_FIELDS or key == "sandbox" or not warn:
             continue
         if key.lower() in CREDENTIAL_FIELDS:
             logger.warning(
@@ -325,11 +330,14 @@ def _find_sources(
     variable = os.environ.get(PROFILE_VARIABLE)
     if variable and sources:
         # Listed for the config check only. The profile is not used, so one that is
-        # missing or damaged is left out and is not a problem of this lookup.
-        try:
-            listed = _read_profile(variable, "profile_variable")
-        except ConfigError:
-            listed = None
+        # missing or damaged is left out. It is not a problem of this lookup and it
+        # gives no warning. OSError: is_file raises it for a folder that is closed.
+        listed = None
+        if variable != profile:
+            try:
+                listed = _read_profile(variable, "profile_variable", warn=False)
+            except (ConfigError, OSError):
+                listed = None
         if listed is not None and listed.values:
             sources.append(listed)
     elif variable:

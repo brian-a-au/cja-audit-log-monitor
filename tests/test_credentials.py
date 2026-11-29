@@ -158,6 +158,56 @@ class TestLookupOrder:
         assert report.problems() == []
         assert credential(settings) == A
 
+    def test_the_profile_variable_is_listed_below_a_config_flag(self, tmp_path, monkeypatch):
+        path = write_config(tmp_path / "given.json", A)
+        write_profile("other", B)
+        monkeypatch.setenv("CJA_PROFILE", "other")
+        settings, report = load_config_with_report(path)
+        assert [(s.kind, s.used, s.skipped) for s in report.sources] == [
+            ("flag_config", True, None),
+            ("profile_variable", False, "lower_priority"),
+        ]
+        assert credential(settings) == A
+
+    @pytest.mark.parametrize("closed", ["file", "folder"])
+    def test_an_unused_profile_variable_that_is_closed_is_left_out(
+        self, monkeypatch, closed
+    ) -> None:
+        import os
+
+        write_profile("prod", A)
+        path = write_profile("other", B)
+        target = path if closed == "file" else path.parent
+        target.chmod(0)
+        try:
+            if os.access(target, os.R_OK):
+                pytest.skip("running as a user who can read any file")
+            monkeypatch.setenv("CJA_PROFILE", "other")
+            settings, report = load_config_with_report(profile="prod")
+        finally:
+            target.chmod(0o700)
+        assert [s.kind for s in report.sources] == ["flag_profile"]
+        assert credential(settings) == A
+
+    @pytest.mark.parametrize(
+        "other", [B, "{not json", {"ORG_ID": "x"}], ids=["valid", "damaged", "upper"]
+    )
+    def test_an_unused_profile_variable_gives_no_warning(self, monkeypatch, caplog, other):
+        write_profile("prod", A)
+        write_profile("other", other, mode=0o644)
+        monkeypatch.setenv("CJA_PROFILE", "other")
+        with caplog.at_level(logging.WARNING):
+            load_config_with_report(profile="prod")
+        assert caplog.records == []
+
+    def test_one_profile_named_twice_is_read_once(self, monkeypatch, caplog) -> None:
+        write_profile("prod", A, mode=0o644)
+        monkeypatch.setenv("CJA_PROFILE", "prod")
+        with caplog.at_level(logging.WARNING):
+            _, report = load_config_with_report(profile="prod")
+        assert [s.kind for s in report.sources] == ["flag_profile"]
+        assert len(caplog.records) == 1
+
     def test_an_invalid_unused_profile_variable_never_fails_the_lookup(self, monkeypatch) -> None:
         write_profile("prod", A)
         monkeypatch.setenv("CJA_PROFILE", "../other")
