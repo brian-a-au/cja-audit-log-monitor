@@ -820,8 +820,19 @@ class TestClientEdges:
         with client, pytest.raises(APIError) as info:
             client.get_logs()
         detail = str(info.value).split(" - ", 1)[1]
-        assert len(detail) == 300
+        assert len(detail) == 200
         assert detail.endswith("…")
+
+    def test_the_secret_is_removed_before_the_body_is_cut(
+        self, client: AuditLogsClient, httpx_mock: HTTPXMock
+    ) -> None:
+        """Cut first, and the start of a secret at the cut would be left."""
+        secret = client.settings.secret.get_secret_value()
+        httpx_mock.add_response(url=self.URL, status_code=400, text="x" * 190 + secret + "y" * 50)
+        with client, pytest.raises(APIError) as info:
+            client.get_logs()
+        detail = str(info.value).split(" - ", 1)[1]
+        assert detail == "x" * 190 + "***" + "y" * 6 + "…"
 
     def test_a_runtime_error_that_is_not_about_closing_is_raised(
         self, client: AuditLogsClient, httpx_mock: HTTPXMock

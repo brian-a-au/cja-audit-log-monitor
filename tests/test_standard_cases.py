@@ -114,6 +114,8 @@ def schema_problems(value: Any, schema: dict[str, Any], where: str = "$") -> lis
     problems: list[str] = []
     if "const" in schema and value != schema["const"]:
         problems.append(f"{where}: expected {schema['const']!r}")
+    if "pattern" in schema and isinstance(value, str) and not re.search(schema["pattern"], value):
+        problems.append(f"{where}: {value!r} does not match {schema['pattern']}")
     if "enum" in schema and value not in schema["enum"]:
         problems.append(f"{where}: {value!r} is not one of {schema['enum']}")
     if "type" in schema:
@@ -179,6 +181,12 @@ class TestSchemaCheck:
         change(document)
         assert any(text.startswith(problem) for text in schema_problems(document, self.SCHEMA))
 
+    def test_a_rule_that_is_not_a_bare_id_is_reported(self) -> None:
+        schema = _json(CASES / "known-differences-v1.schema.json")
+        document = {**KNOWN, "not_applicable": [{"rule": "L2.6 (Analytics)", "reason": "r"}]}
+        problems = schema_problems(document, schema)
+        assert [text.split(":")[0] for text in problems] == ["$.not_applicable[0].rule"]
+
 
 # ---------------------------------------------------------------------------
 # Building a case
@@ -193,8 +201,20 @@ def _credential(spec: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+# The text of a file that the tool cannot use, for each word of the source key ``file``.
+# ``missing`` writes no file.
+UNUSABLE_FILES = {"not_json": '{"org_id": ', "not_an_object": "[]"}
+
+
 def _write(path: Path, text: str, spec: dict[str, Any]) -> None:
-    """Write a credential file with the mode the case gives (private when it gives none)."""
+    """Write a credential file with the mode the case gives (private when it gives none).
+
+    A source with ``file`` gets the text that word names in place of ``text``.
+    """
+    if spec.get("file") == "missing":
+        return
+    if "file" in spec:
+        text = UNUSABLE_FILES[spec["file"]]
     path.parent.mkdir(parents=True, exist_ok=True)
     target = path
     if spec.get("through_symlink"):
@@ -206,7 +226,7 @@ def _write(path: Path, text: str, spec: dict[str, Any]) -> None:
 
 
 def _write_profile(spec: dict[str, Any]) -> None:
-    if "credential" in spec:
+    if "credential" in spec or "file" in spec:
         values = {**_credential(spec), **spec.get("extra_keys", {})}
         path = Path.home() / ".cja" / "orgs" / spec["name"] / "config.json"
         _write(path, json.dumps(values), spec)

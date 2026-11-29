@@ -15,3 +15,5 @@
 - **Breaking.** A credential field in `.env` that refers to another variable, e.g. `SECRET=${MY_SECRET}`, is no longer filled in from that variable. The tool reads the text as written. To fix it, write the value itself in `.env`, or set `SECRET` in the environment.
 - **Breaking.** The environment variable with the upper case name, e.g. `SECRET`, now always wins over a variable with the same name in another case, e.g. `secret`. Before, the one that came later in the environment won, and an empty one could hide the other.
 - A sign-in answer with status 200 that holds a token the tool cannot read now has the code `unreachable` in `cli verify`, as an answer with no token already had. Before, the code was `sign_in_failed`.
+- An error from the audit log API now shows at most 200 characters of Adobe's text. Before, it showed 300. The tool removes the token and the secret first, and then cuts the text.
+- A config file that does not parse now gives `not valid YAML or JSON` in its `Configuration error:` line. Before, the line said `not valid YAML`, also for a JSON file given with `-c`.

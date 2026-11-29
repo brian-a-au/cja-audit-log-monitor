@@ -557,12 +557,58 @@ class TestConfigCommand:
         assert_shape(document, "config-check-v1")
         assert [p["code"] for p in document["problems"]] == [code]
 
-    def test_a_broken_file_is_a_configuration_error_in_json_mode_too(self) -> None:
-        write_profile("prod", "{")
-        result = CliRunner().invoke(main, ["--profile", "prod", "cli", "config", "-F", "json"])
+    @pytest.mark.parametrize(
+        ("source", "problem"),
+        [
+            ("missing", "does not exist (given with -c)"),
+            ("not_json", "not valid YAML or JSON"),
+            ("not_an_object", "expected a mapping of settings at the top level"),
+            ("folder", "is a folder, not a file"),
+            ("profile", "not valid JSON"),
+            ("profile_not_an_object", "expected a JSON object at the top level"),
+            ("default_config", "not valid YAML or JSON"),
+            ("variable", "does not exist (given with CJA_CONFIG_PATH)"),
+        ],
+    )
+    def test_a_file_that_cannot_be_used_is_file_unreadable(
+        self, monkeypatch, tmp_path, source: str, problem: str
+    ) -> None:
+        """The JSON names the file and the problem. The lookup stops at the file."""
+        set_env(monkeypatch, B)  # a lower source, which the lookup must not use
+        flags: list[str] = []
+        path = tmp_path / "given.json"
+        if source in ("not_json", "not_an_object"):
+            path.write_text('{"org_id": ' if source == "not_json" else "[]")
+            path.chmod(0o600)
+        if source == "folder":
+            path = tmp_path / "folder"
+            path.mkdir()
+        if source in ("missing", "not_json", "not_an_object", "folder"):
+            flags = ["-c", str(path)]
+        elif source.startswith("profile"):
+            path = write_profile("prod", "{" if source == "profile" else "[1]")
+            flags = ["--profile", "prod"]
+        elif source == "default_config":
+            path = tmp_path / "config.yaml"
+            path.write_text("monitor_interval: [1, \n")
+            path.chmod(0o600)
+        else:
+            monkeypatch.setenv("CJA_CONFIG_PATH", str(path))
+
+        result = CliRunner().invoke(main, [*flags, "cli", "config", "-F", "json"])
         assert result.exit_code == 1
-        assert result.stdout == ""
-        assert "Configuration error:" in result.stderr and "not valid JSON" in result.stderr
+        document = json.loads(result.stdout)
+        assert_shape(document, "config-check-v1")
+        assert document["ok"] is False
+        assert document["sources"] == []
+        assert document["credential"]["secret_set"] is False
+        assert [p["code"] for p in document["problems"]] == ["file_unreadable"]
+        assert document["problems"][0]["message"].startswith(f"{path}: {problem}")
+
+        text = CliRunner().invoke(main, [*flags, "cli", "config"])
+        assert text.exit_code == 1
+        assert text.stdout == ""
+        assert text.stderr.replace("\n", "").startswith(f"Configuration error: {path}: {problem}")
 
 
 def _token(httpx_mock) -> None:
@@ -659,8 +705,69 @@ class TestVerifyCommand:
         )
         result = CliRunner().invoke(main, ["cli", "verify", "-F", "json"])
         message = json.loads(result.stdout)["sign_in"]["message"]
-        assert len(message) == 200 and message.startswith("client_secret=*** xxx")
+        # The status is the tool's own words, so it does not count toward the 200.
+        assert message.startswith("HTTP 400: client_secret=*** xxx")
+        assert len(message.removeprefix("HTTP 400: ")) == 200
         assert A["secret"] not in result.output
+
+    @pytest.mark.parametrize("status", [429, 500, 503])
+    @pytest.mark.parametrize(
+        "body", [{"error": "server_error", "error_description": "try later"}, "<html>busy"]
+    )
+    def test_a_busy_sign_in_names_the_status_and_adobe(
+        self, monkeypatch, httpx_mock, status: int, body
+    ) -> None:
+        """HTTP 429 or a 5xx at sign-in is sign_in_failed, even when the body has error text."""
+        set_env(monkeypatch, A)
+        answer = {"text": body} if isinstance(body, str) else {"json": body}
+        httpx_mock.add_response(url=IMS, status_code=status, is_reusable=True, **answer)
+        result = CliRunner().invoke(main, ["cli", "verify", "-F", "json"])
+        assert result.exit_code == 1
+        step = json.loads(result.stdout)["sign_in"]
+        assert (step["ok"], step["code"]) == (False, "sign_in_failed")
+        assert step["message"].startswith(f"HTTP {status}: ")
+        assert step["message"].endswith(
+            "The cause can be at Adobe, so wait a few minutes and try again."
+        )
+
+        text = CliRunner().invoke(main, ["cli", "verify"])
+        shown = " ".join(text.stdout.split())
+        assert "try later The cause can be at Adobe" in shown or "busy The cause can be" in shown
+        assert "Sign-in: failed (sign_in_failed). Read the message. For HTTP 429" in shown
+
+    @pytest.mark.parametrize(
+        ("answer", "code", "reason"),
+        [
+            (
+                {"status_code": 400, "json": {"error": "invalid_client", "error_description": "x"}},
+                "product_check_failed",
+                "HTTP 400: x",
+            ),
+            ({"status_code": 503, "text": ""}, "product_check_failed", "HTTP 503"),
+            ({"json": {"page": "login"}}, "unreachable", "IMS response had no access_token"),
+            (httpx.ConnectError("down"), "unreachable", "could not reach ims-na1.adobelogin.com"),
+        ],
+    )
+    def test_a_failed_second_sign_in_after_a_401(
+        self, monkeypatch, httpx_mock, answer, code: str, reason: str
+    ) -> None:
+        """The first sign-in worked, so the log fetch fails, and never with no_product_access."""
+        set_env(monkeypatch, A)
+        _token(httpx_mock)
+        if isinstance(answer, Exception):
+            httpx_mock.add_exception(answer, url=IMS)
+        else:
+            httpx_mock.add_response(url=IMS, **answer)
+        httpx_mock.add_response(url=API, status_code=401, json={})
+        result = CliRunner().invoke(main, ["cli", "verify", "-F", "json"])
+        assert result.exit_code == 1
+        document = json.loads(result.stdout)
+        assert_shape(document, "live-test-v1")
+        assert document["sign_in"] == {"ok": True, "code": None, "message": None}
+        step = document["product_access"]
+        assert (step["ok"], step["code"]) == (False, code)
+        assert step["message"].startswith("The tool could not sign in again to fetch the logs. ")
+        assert reason in step["message"]
 
     @pytest.mark.parametrize("status", [401, 403])
     def test_no_product_access(self, monkeypatch, httpx_mock, status: int) -> None:

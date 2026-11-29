@@ -66,11 +66,27 @@ class ConfigError(Exception):
 class CredentialError(ConfigError):
     """The credential lookup failed. ``code`` is an error code of the standard."""
 
-    def __init__(self, code: str, message: str, missing: list[str] | None = None) -> None:
-        super().__init__(message)
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        missing: list[str] | None = None,
+        summary: str | None = None,
+    ) -> None:
+        super().__init__(message, summary)
         self.code = code
         self.missing = missing or []
         self.report: CredentialReport | None = None
+
+
+def file_unreadable(path: Path, problem: str) -> CredentialError:
+    """The error for a file that the lookup reads and cannot use. It names the file.
+
+    The lookup stops there and does not go on to a lower source.
+    """
+    return CredentialError(
+        "file_unreadable", f"{path}: {problem}", summary=f"{path.name}: {problem}"
+    )
 
 
 def mask_client_id(client_id: str) -> str:
@@ -239,8 +255,8 @@ def _read_profile(name: str, kind: str, *, warn: bool = True) -> Source:
             "profile_not_found", f"profile {name!r} was not found: {where} does not exist"
         )
 
-    def fail(problem: str) -> ConfigError:
-        return ConfigError(f"{path}: {problem}", f"{path.name}: {problem}")
+    def fail(problem: str) -> CredentialError:
+        return file_unreadable(path, problem)
 
     # Each error is raised ``from None``, so a traceback never carries the file's content.
     try:
@@ -362,7 +378,7 @@ def resolve_credential(
     """Look for the credential. The first source that holds a field gives all four.
 
     A lookup that fails is returned in ``report.error`` and is not raised, so the config
-    check can report it. A file that cannot be read or parsed raises ConfigError.
+    check can report it. A profile that cannot be read or parsed is ``file_unreadable``.
     """
     report = CredentialReport()
     try:

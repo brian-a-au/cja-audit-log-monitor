@@ -1308,7 +1308,11 @@ _SIGN_IN_FIXES = {
         "Copy the scopes exactly as the Developer Console shows them for this credential."
     ),
     "unreachable": "Check the network, the proxy and Adobe's status page, then try again.",
-    "sign_in_failed": "Read the message, then check the credential in the Developer Console.",
+    "sign_in_failed": (
+        "Read the message. For HTTP 429 or a 5xx status, wait a few minutes and try again, "
+        "because the credential may be right. Otherwise check the credential in the "
+        "Developer Console."
+    ),
 }
 
 
