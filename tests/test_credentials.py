@@ -351,6 +351,16 @@ class TestProfiles:
         assert info.value.code == "profile_not_found"
         assert f"{display_path(profile_path('missing'))} does not exist" in str(info.value)
 
+    def test_a_profile_that_is_a_folder_is_not_found(self, monkeypatch) -> None:
+        """docs/cli.md says so: a profile whose config.json is a folder is not found."""
+        set_env(monkeypatch, B)
+        path = profile_path("prod")
+        path.mkdir(parents=True)
+        with pytest.raises(CredentialError) as info:
+            load_config(profile="prod")
+        assert info.value.code == "profile_not_found"
+        assert f"{display_path(path)} does not exist" in str(info.value)
+
     def test_a_missing_profile_in_the_variable_is_an_error(self, monkeypatch) -> None:
         set_env(monkeypatch, B)
         monkeypatch.setenv("CJA_PROFILE", "missing")
