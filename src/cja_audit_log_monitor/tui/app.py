@@ -18,6 +18,9 @@ from ..formatters import cut_cells, literal, resolve_tcss_markup
 from . import log_toasts
 from .screens.base import ContentView, classify_error
 from .state import AppState
+from .timer_guard import guard_timer_intervals
+
+guard_timer_intervals()  # before the app makes any timer; see timer_guard.py
 
 ConnectionStatus = Literal["connecting", "connected", "disconnected"]
 

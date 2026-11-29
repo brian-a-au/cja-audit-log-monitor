@@ -7,6 +7,7 @@ settings, failed deliveries) in the app instead.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -26,7 +27,8 @@ class ToastLogHandler(logging.Handler):
     """Send WARNING and higher records from the package logger to ``app.notify``.
 
     Records that arrive before the app is ready are kept and shown by ``flush_pending``.
-    Records from worker threads reach the UI thread through ``app.call_from_thread``.
+    Records from worker threads are handed to the UI thread's event loop, and the worker
+    does not wait for them to be shown.
     """
 
     def __init__(self, app: App, pending: list[tuple[str, str]] | None = None) -> None:
@@ -36,6 +38,7 @@ class ToastLogHandler(logging.Handler):
         self._pending: list[tuple[str, str]] = list(pending or [])
         self._last_shown: dict[str, float] = {}
         self._ui_thread = threading.get_ident()
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def emit(self, record: logging.LogRecord) -> None:
         toast = _as_toast(record)
@@ -48,14 +51,18 @@ class ToastLogHandler(logging.Handler):
         if threading.get_ident() == self._ui_thread:
             self._show(text, severity)
             return
+        # Do not wait for the UI thread here, as app.call_from_thread would. Python's
+        # logging holds this handler's lock during emit, so a warning logged on the UI
+        # thread meanwhile would wait for the lock, and both threads would wait for ever.
         try:
-            self.app.call_from_thread(self._show, text, severity)
-        except Exception:  # the app is shutting down; nowhere to show it
+            self._loop.call_soon_threadsafe(self._show, text, severity)  # type: ignore[union-attr]
+        except Exception:  # the app has ended and its loop is closed; nowhere to show it
             pass
 
     def flush_pending(self) -> None:
         """Mark the app ready (call on the UI thread) and show what was logged before."""
         self._ui_thread = threading.get_ident()
+        self._loop = asyncio.get_running_loop()
         self.ready = True
         pending, self._pending = self._pending, []
         for text, severity in pending:

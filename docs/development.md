@@ -7,7 +7,7 @@
 uv sync --all-extras
 ```
 
-This installs `pytest`, `pytest-asyncio`, `pytest-httpx`, `pytest-cov`, `pytest-xdist`, `hypothesis`, and `ruff` alongside the runtime dependencies.
+This installs `pytest`, `pytest-asyncio`, `pytest-httpx`, `pytest-cov`, `pytest-xdist`, `pytest-timeout`, `hypothesis`, and `ruff` alongside the runtime dependencies.
 
 ## Tests
 

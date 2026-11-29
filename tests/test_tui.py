@@ -4631,6 +4631,77 @@ async def test_tui_shows_a_warning_logged_on_a_worker_thread(mock_app_state) -> 
         )
 
 
+async def test_a_warning_from_a_worker_does_not_wait_for_the_ui_thread(mock_app_state) -> None:
+    """Logging on a worker thread returns at once, even while the UI thread is busy.
+
+    Python's logging holds the handler's lock while the handler shows a record. If the
+    worker waited there for the UI thread, a warning logged on the UI thread at the same
+    time would wait for that lock, and both threads would wait for ever.
+    """
+    import logging
+    import threading
+
+    app = _make_app(mock_app_state)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await pilot.pause()
+        log = logging.getLogger("cja_audit_log_monitor.notifications")
+        worker = threading.Thread(target=log.warning, args=("from a worker",), daemon=True)
+        worker.start()
+        worker.join(5)  # blocks the UI thread on purpose while the worker logs
+        assert not worker.is_alive(), "the worker's log call waited for the UI thread"
+        log.warning("from the UI thread")
+        assert await _wait_for(
+            lambda: {"from a worker", "from the UI thread"}
+            <= {n.message for n in app._notifications},
+            pilot,
+        )
+
+
+async def test_a_toast_made_just_after_its_notification_expired_does_not_freeze_the_app(
+    mock_app_state, monkeypatch
+) -> None:
+    """The toast is shown briefly and removed, and the app keeps running.
+
+    Textual checks that a notification has not expired and makes its toast a moment later.
+    If the notification expires in that moment, the toast's timer gets an interval below
+    zero, and Textual's timer then loops for ever without giving the event loop a turn.
+    This froze test_every_key_and_button_leaves_the_app_running in CI now and then.
+    """
+    import time
+
+    from textual.notifications import Notification, Notify
+    from textual.timer import Timer
+
+    from cja_audit_log_monitor.tui.timer_guard import MIN_TIMER_SECONDS, guard_timer_intervals
+
+    # Checked first: without the guard, the toast below would freeze the test.
+    target = MagicMock()
+    assert Timer(target, -4.0)._interval == MIN_TIMER_SECONDS
+    assert Timer(target, 0)._interval == MIN_TIMER_SECONDS
+    assert Timer(target, 2.5)._interval == 2.5
+    guard_timer_intervals()  # a second call does not wrap the timer again
+    assert not hasattr(Timer.__init__.__wrapped__, "__wrapped__")
+
+    expired = Notification("old news", timeout=1, raised_at=time.time() - 5)
+    # Textual's own check says the notification has not expired yet, as in the race.
+    real_has_expired = Notification.has_expired.fget
+    monkeypatch.setattr(
+        Notification,
+        "has_expired",
+        property(lambda n: False if n is expired else real_has_expired(n)),
+    )
+    app = _make_app(mock_app_state)
+    async with app.run_test(size=(80, 24), notifications=True) as pilot:
+        await pilot.pause()
+        app.post_message(Notify(expired))
+        # Only the toast's own timer removes the notification, so this shows that the
+        # toast was made and its timer ran.
+        assert await _wait_for(lambda: expired not in app._notifications, pilot)
+        await pilot.pause()
+        assert app.is_running
+        assert not app.screen.query("Toast")
+
+
 async def test_toast_log_handler_is_removed_after_the_app_ends(mock_app_state) -> None:
     import logging
 
@@ -5687,9 +5758,17 @@ async def _poke_everything(app, pilot) -> None:
                 continue
             await pilot.click(f"#{button.id}")
             await _settle(pilot)
-            while app.screen is not app.screen_stack[0]:  # close any dialog it opened
+            opened = [type(s).__name__ for s in app.screen_stack[1:]]
+            for _ in range(10):  # close any dialog it opened
+                if app.screen is app.screen_stack[0]:
+                    break
                 await pilot.press("escape")
                 await _settle(pilot)
+            else:
+                pytest.fail(
+                    f"view {view_key!r}, button {button.id!r}: escape did not close "
+                    f"{app.screen!r} (opened by the click: {opened}, focused: {app.focused!r})"
+                )
             _assert_alive(app, f"view {view_key!r}, button {button.id!r}")
     # The export dialog's own controls.
     await pilot.press("e")

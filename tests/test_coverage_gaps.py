@@ -518,12 +518,15 @@ class TestLogToasts:
         assert collector.found == []
 
     def test_record_from_a_thread_after_the_app_ended(self):
+        import asyncio
+
         from cja_audit_log_monitor.tui.log_toasts import ToastLogHandler
 
         app = MagicMock()
-        app.call_from_thread.side_effect = RuntimeError("app is not running")
         handler = ToastLogHandler(app)
         handler.ready = True
+        handler._loop = asyncio.new_event_loop()
+        handler._loop.close()  # the app has ended
         record = logging.LogRecord("x", logging.WARNING, __file__, 1, "late", None, None)
         errors = []
 

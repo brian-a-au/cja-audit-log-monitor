@@ -43,6 +43,7 @@ dev = [
     "pytest-httpx>=0.35.0",
     "pytest-cov>=6.1.0",
     "pytest-xdist>=3.6.0",
+    "pytest-timeout>=2.3.1",
     "ruff>=0.4.0",
     "hypothesis>=6.100.0",
 ]
@@ -94,6 +95,13 @@ fail_under = 100.00
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
+# Time limits, so a test that hangs fails and names itself instead of stopping CI. The
+# slowest test takes about 20 seconds. After 150 seconds pytest prints the stack of every
+# thread. It prints them even under pytest-xdist, which hides the output of pytest-timeout.
+# After 180 seconds pytest-timeout ends the test, and pytest-xdist names it as failed.
+faulthandler_timeout = 150
+timeout = 180
+timeout_method = "thread"
 markers = [
     "real_mount: keep the real on_content_mounted hooks in TUI tests",
 ]
