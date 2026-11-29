@@ -19,7 +19,7 @@ from cja_audit_log_monitor.models import AuditLogEntry, printable
 from cja_audit_log_monitor.utils import redact_url
 
 # Everything printable() must remove: C0 controls but tab and line feed, DEL, C1, surrogates.
-_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
+_UNSAFE = re.compile("(?![\t\n])[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 # Text that mixes ASCII, controls, CJK, emoji, combining marks and zero-width characters.
 _TRICKY_CHARS = st.sampled_from(
@@ -134,7 +134,7 @@ def test_entry_tolerates_odd_nested_shapes(user, component) -> None:
     try:
         AuditLogEntry.model_validate({"user": user, "component": component})
     except ValidationError:
-        pass
+        pass  # A clean rejection is fine. The test fails only on any other error.
 
 
 @given(

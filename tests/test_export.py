@@ -415,10 +415,14 @@ class TestAtomicWrite:
 
         target = tmp_path / "out.txt"
         target.write_text("old")
-        with pytest.raises(RuntimeError, match="boom"):
+
+        def write_then_fail() -> None:
             with atomic_write(target) as f:
                 f.write("partial")
                 raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            write_then_fail()
         assert target.read_text() == "old"
         assert self._only(target) == ["out.txt"]
 
@@ -445,10 +449,14 @@ class TestAtomicWrite:
 
         target = tmp_path / "out.txt"
         target.write_text("old")
-        with pytest.raises(KeyboardInterrupt):
+
+        def write_then_interrupt() -> None:
             with atomic_write(target) as f:
                 f.write("partial")
                 raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            write_then_interrupt()
         assert target.read_text() == "old"
         assert self._only(target) == ["out.txt"]
 

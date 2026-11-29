@@ -1,6 +1,7 @@
 """API client for CJA audit logs endpoint."""
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Iterator
@@ -41,7 +42,7 @@ def _retry_delay(header: str | None, attempt: int) -> float:
                 delay = (when - datetime.now(UTC)).total_seconds()
             except (TypeError, ValueError):
                 delay = None
-    if delay is None or delay != delay:  # missing, unparseable or NaN
+    if delay is None or math.isnan(delay):  # missing, unparseable or NaN
         delay = float(2**attempt)
     return min(max(delay, 0.0), MAX_RETRY_WAIT)
 
@@ -325,7 +326,8 @@ class AuditLogsClient:
             try:
                 entries.append(AuditLogEntry.model_validate(raw))
             except ValidationError:
-                pass
+                # Leave the entry out. The warning below counts the entries left out.
+                continue
         skipped = len(content) - len(entries)
         if skipped:
             noun = "entry" if skipped == 1 else "entries"

@@ -125,7 +125,7 @@ def _within(seconds: float, call):
     def run() -> None:
         try:
             result.append(call())
-        except BaseException as e:  # noqa: BLE001 (reported below)
+        except Exception as e:  # noqa: BLE001 (reported below)
             errors.append(e)
 
     thread = threading.Thread(target=run, daemon=True)
