@@ -136,6 +136,35 @@ class TestLookupOrder:
         assert (winner.kind, winner.profile, winner.path) == ("profile_variable", "prod", path)
         assert credential(settings) == A
 
+    def test_the_profile_variable_is_listed_below_a_profile_flag(self, monkeypatch) -> None:
+        write_profile("prod", A)
+        write_profile("other", B)
+        monkeypatch.setenv("CJA_PROFILE", "other")
+        settings, report = load_config_with_report(profile="prod")
+        assert [(s.kind, s.profile, s.used, s.skipped) for s in report.sources] == [
+            ("flag_profile", "prod", True, None),
+            ("profile_variable", "other", False, "lower_priority"),
+        ]
+        assert credential(settings) == A
+
+    @pytest.mark.parametrize("content", [None, "{not json", "[]", "{}"])
+    def test_an_unused_profile_variable_never_fails_the_lookup(self, monkeypatch, content) -> None:
+        write_profile("prod", A)
+        if content is not None:
+            write_profile("other", content)
+        monkeypatch.setenv("CJA_PROFILE", "other")
+        settings, report = load_config_with_report(profile="prod")
+        assert [s.kind for s in report.sources] == ["flag_profile"]
+        assert report.problems() == []
+        assert credential(settings) == A
+
+    def test_an_invalid_unused_profile_variable_never_fails_the_lookup(self, monkeypatch) -> None:
+        write_profile("prod", A)
+        monkeypatch.setenv("CJA_PROFILE", "../other")
+        settings, report = load_config_with_report(profile="prod")
+        assert [s.kind for s in report.sources] == ["flag_profile"]
+        assert credential(settings) == A
+
     def test_an_empty_profile_variable_is_not_set(self, monkeypatch) -> None:
         set_env(monkeypatch, B)
         monkeypatch.setenv("CJA_PROFILE", "")
@@ -151,6 +180,7 @@ class TestLookupOrder:
         settings, report = load_config_with_report(profile="prod")
         assert [s.kind for s in report.sources] == [
             "flag_profile",
+            "profile_variable",
             "environment",
             "dotenv",
             "default_config",
@@ -216,6 +246,13 @@ class TestOneSourceWinsWhole:
 
     def test_an_empty_value_counts_as_missing(self, monkeypatch) -> None:
         set_env(monkeypatch, {**A, "scopes": ""})
+        with pytest.raises(CredentialError) as info:
+            load_config()
+        assert info.value.missing == ["scopes"]
+
+    @pytest.mark.parametrize("scopes", [",", " , ", "  "])
+    def test_scopes_that_name_no_scope_count_as_missing(self, monkeypatch, scopes) -> None:
+        set_env(monkeypatch, {**A, "scopes": scopes})
         with pytest.raises(CredentialError) as info:
             load_config()
         assert info.value.missing == ["scopes"]

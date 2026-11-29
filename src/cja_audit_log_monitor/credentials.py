@@ -213,9 +213,18 @@ class CredentialReport:
         }
 
 
+def _is_set(name: str, value: Any) -> bool:
+    """False for an empty value, and for scopes that name no scope, e.g. ``" , "``."""
+    if value in (None, ""):
+        return False
+    if name == "scopes" and isinstance(value, str):
+        return any(part.strip() for part in value.split(","))
+    return True
+
+
 def credential_values(data: dict[str, Any]) -> dict[str, Any]:
     """The credential fields of ``data`` that are set. An empty value counts as not set."""
-    return {name: data[name] for name in CREDENTIAL_FIELDS if data.get(name) not in (None, "")}
+    return {name: data[name] for name in CREDENTIAL_FIELDS if _is_set(name, data.get(name))}
 
 
 def _read_profile(name: str, kind: str) -> Source:
@@ -314,7 +323,16 @@ def _find_sources(
     elif config_is_flag and config_file.values:
         sources.append(config_file)
     variable = os.environ.get(PROFILE_VARIABLE)
-    if not sources and variable:
+    if variable and sources:
+        # Listed for the config check only. The profile is not used, so one that is
+        # missing or damaged is left out and is not a problem of this lookup.
+        try:
+            listed = _read_profile(variable, "profile_variable")
+        except ConfigError:
+            listed = None
+        if listed is not None and listed.values:
+            sources.append(listed)
+    elif variable:
         sources.append(_read_profile(variable, "profile_variable"))
     environment = Source(
         kind="environment",
