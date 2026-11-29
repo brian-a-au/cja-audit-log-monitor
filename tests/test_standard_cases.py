@@ -51,8 +51,6 @@ IMS_URL = "https://ims-na1.adobelogin.com/ims/token/v3"
 API_URL = re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs\?.*")
 # The parts of the standard this tool has no command for. Each must be in not_applicable.
 UNSUPPORTED = {"run_child": "L1.1", "create_profile": "L1.3"}
-# Shares no run of 4 characters with a secret in fixtures.json.
-OTHER_SECRET = "ZZZZZZZZZZZZZZZZ"
 
 
 def _json(path: Path) -> Any:
@@ -62,6 +60,8 @@ def _json(path: Path) -> Any:
 FIXTURES = _json(CASES / "fixtures.json")
 KNOWN = _json(KNOWN_DIFFERENCES) if KNOWN_DIFFERENCES.exists() else {"differences": []}
 EXPECTED_TO_FAIL = {case for item in KNOWN["differences"] for case in item.get("cases", [])}
+# The tool applies Level 3, so it meets every Level 3 rule that is not listed as a difference.
+NOT_MET = {item["rule"] for item in KNOWN["differences"]}
 ALL_CASES = [
     case
     for path in sorted(CASES.glob("*.json"))
@@ -78,6 +78,12 @@ def _unsupported(case: dict[str, Any]) -> str | None:
 
 def _applies(case: dict[str, Any]) -> bool:
     return PRODUCT in case.get("products", [PRODUCT]) and TOOL in case.get("tools", [TOOL])
+
+
+def _meets_until_rule(case: dict[str, Any]) -> bool:
+    """True when the case tests the notice of a Level 3 rule that the tool already meets."""
+    rule = case.get("until_rule")
+    return rule is not None and rule.startswith("L3.") and rule not in NOT_MET
 
 
 def _params() -> list[Any]:
@@ -178,11 +184,9 @@ class TestSchemaCheck:
 # Building a case
 
 
-def _credential(spec: dict[str, Any], secret: str | None) -> dict[str, Any]:
+def _credential(spec: dict[str, Any]) -> dict[str, Any]:
     """The fields a source holds: the fixture, less ``omit``, with ``override``."""
     values = dict(FIXTURES["credentials"][spec["credential"]]) if "credential" in spec else {}
-    if secret is not None and "secret" in values:
-        values["secret"] = secret
     for name in spec.get("omit", []):
         del values[name]
     values.update(spec.get("override", {}))
@@ -201,9 +205,9 @@ def _write(path: Path, text: str, spec: dict[str, Any]) -> None:
     target.chmod(int(spec.get("file_mode", "0600"), 8))
 
 
-def _write_profile(spec: dict[str, Any], secret: str | None) -> None:
+def _write_profile(spec: dict[str, Any]) -> None:
     if "credential" in spec:
-        values = {**_credential(spec, secret), **spec.get("extra_keys", {})}
+        values = {**_credential(spec), **spec.get("extra_keys", {})}
         path = Path.home() / ".cja" / "orgs" / spec["name"] / "config.json"
         _write(path, json.dumps(values), spec)
 
@@ -211,7 +215,7 @@ def _write_profile(spec: dict[str, Any], secret: str | None) -> None:
 class Built:
     """A case set up on disk and in the environment."""
 
-    def __init__(self, case: dict[str, Any], monkeypatch, tmp_path: Path, secret: str | None):
+    def __init__(self, case: dict[str, Any], monkeypatch, tmp_path: Path):
         self.flags: list[str] = []
         self.profile: str | None = None
         self.config_path: Path | None = None
@@ -225,11 +229,13 @@ class Built:
         default_config = Path.home() / ".cja-audit-log-monitor" / "config.yaml"
         monkeypatch.delenv("CJA_CONFIG_PATH", raising=False)
         monkeypatch.setattr(config_module, "DEFAULT_CONFIG_FILE", default_config)
+        for name, value in case["given"].get("variables", {}).items():
+            monkeypatch.setenv(name, value)
 
         for kind, spec in sources.items():
-            values = _credential(spec, secret)
+            values = _credential(spec)
             if kind == "flag_profile":
-                _write_profile(spec, secret)
+                _write_profile(spec)
                 self.profile = spec["name"]
                 self.flags += ["--profile", spec["name"]]
             elif kind == "flag_config":
@@ -238,10 +244,10 @@ class Built:
                 _write(self.config_path, json.dumps(values), spec)
                 self.flags += ["-c", str(self.config_path)]
             elif kind == "profile_variable":
-                _write_profile(spec, secret)
+                _write_profile(spec)
                 monkeypatch.setenv(PROFILE_VARIABLE, spec["name"])
             elif kind == "profile_variable_target":
-                _write_profile(spec, secret)
+                _write_profile(spec)
             elif kind == "environment":
                 for name, value in values.items():
                     monkeypatch.setenv(name.upper(), value)
@@ -300,6 +306,15 @@ def _run(flags: list[str], command: str) -> tuple[Any, str]:
     return document, text.output + as_json.output
 
 
+# The product answers that are one HTTP answer, given on every try.
+PRODUCT_ERRORS: dict[str, dict[str, Any]] = {
+    "forbidden": {"status_code": 403, "json": {"error_code": "403", "message": "Forbidden"}},
+    "rate_limited": {"status_code": 429, "json": {"error_code": "429050", "message": "Too many"}},
+    "server_error": {"status_code": 503, "text": "<html>Service Unavailable</html>"},
+    "unreadable": {"status_code": 200, "text": "<html>not JSON</html>"},
+}
+
+
 def _stub_adobe(case: dict[str, Any], httpx_mock, monkeypatch) -> None:
     """Stand in for the sign-in service and the audit log API. Each is asked twice at most."""
     monkeypatch.setattr("cja_audit_log_monitor.client.time.sleep", lambda seconds: None)
@@ -319,6 +334,10 @@ def _stub_adobe(case: dict[str, Any], httpx_mock, monkeypatch) -> None:
         httpx_mock.add_response(url=API_URL, status_code=403, json=body, is_reusable=True)
     elif product == "connection_error":
         httpx_mock.add_exception(httpx.ConnectError("down"), url=API_URL, is_reusable=True)
+    elif product in PRODUCT_ERRORS:
+        httpx_mock.add_response(url=API_URL, is_reusable=True, **PRODUCT_ERRORS[product])
+    elif product is not None:  # pragma: no cover - a new product answer in the cases
+        raise AssertionError(f"the adapter does not know the product answer {product}")
 
 
 def _check_step(step: dict[str, Any], expect: dict[str, Any]) -> None:
@@ -332,14 +351,10 @@ def _check_step(step: dict[str, Any], expect: dict[str, Any]) -> None:
         assert expect["message_contains_by_product"][PRODUCT] in step["message"]
 
 
-def _leaks(real: str, other: str, secret: str) -> list[str]:
-    """Runs of 4 characters of ``secret`` that the output shows because of the secret.
-
-    ``other`` is the same output with a different secret. A run that is in both comes
-    from fixed text, e.g. the word "credential" in the name of the JSON shape.
-    """
+def _leaks(output: str, secret: str) -> list[str]:
+    """The runs of 4 characters of ``secret`` that ``output`` shows."""
     runs = {secret[i : i + 4] for i in range(len(secret) - 3)}
-    return sorted(run for run in runs if run in real and run not in other)
+    return sorted(run for run in runs if run in output)
 
 
 @pytest.mark.httpx_mock(assert_all_responses_were_requested=False)
@@ -349,6 +364,8 @@ def test_case(case: dict[str, Any], monkeypatch, tmp_path, caplog, httpx_mock) -
         pytest.skip("the case is for another product or tool")
     if _unsupported(case):
         pytest.skip("the tool has no such command")
+    if _meets_until_rule(case):
+        pytest.skip(f"the tool meets {case['until_rule']}, so it has no notice to print")
     if case["rule"] == "L1.3" and sys.platform == "win32":
         pytest.skip("file modes are POSIX only")
     given, expect = case["given"], case["expect"]
@@ -366,7 +383,7 @@ def test_case(case: dict[str, Any], monkeypatch, tmp_path, caplog, httpx_mock) -
 
     caplog.set_level(logging.DEBUG)
     command = given.get("command")
-    built = Built(case, monkeypatch, tmp_path, secret=None)
+    built = Built(case, monkeypatch, tmp_path)
 
     if command is None:
         result = _lookup(built)
@@ -394,12 +411,8 @@ def test_case(case: dict[str, Any], monkeypatch, tmp_path, caplog, httpx_mock) -
         _check_config(document, expect, caplog)
 
     if expect.get("output_excludes_secret"):
-        secret = FIXTURES["credentials"]["A"]["secret"]
-        real = output + caplog.text
-        caplog.clear()
-        Built(case, monkeypatch, tmp_path, secret=OTHER_SECRET)
-        other = _run(built.flags, "verify" if command == "live_test" else "config")[1]
-        assert _leaks(real, other + caplog.text, secret) == []
+        for fixture in FIXTURES["credentials"].values():
+            assert _leaks(output + caplog.text, fixture["secret"]) == []
 
 
 def _keys(value: Any) -> set[str]:

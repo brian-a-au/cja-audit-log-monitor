@@ -1370,6 +1370,10 @@ def verify(ctx: click.Context, output_format: str) -> None:
         console.print(_step_line("Sign-in", sign_in, _SIGN_IN_FIXES), soft_wrap=True)
         log_fetch_fixes = {
             "no_product_access": str(product_access["message"]),
+            "product_check_failed": (
+                "Adobe answered, but the answer does not show whether the credential has "
+                "access. Read the error, then try again later."
+            ),
             "unreachable": _SIGN_IN_FIXES["unreachable"],
         }
         console.print(_step_line("Log fetch", product_access, log_fetch_fixes), soft_wrap=True)

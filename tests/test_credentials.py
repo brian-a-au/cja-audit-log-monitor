@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from click.testing import CliRunner
 
@@ -682,15 +683,51 @@ class TestVerifyCommand:
         assert "Connection failed" in text.stdout and "  Sign-in: ok" in text.stdout
         assert "  Log fetch: failed (no_product_access). The credential cannot" in text.stdout
 
-    def test_an_unreadable_product_answer_is_unreachable(self, monkeypatch, httpx_mock) -> None:
+    @pytest.mark.parametrize(
+        ("answer", "message"),
+        [
+            ({"status_code": 429}, "The audit log API answered HTTP 429."),
+            ({"status_code": 503}, "The audit log API answered HTTP 503."),
+            ({"status_code": 500, "text": "oops"}, "The audit log API answered HTTP 500."),
+            ({"status_code": 400, "json": {}}, "The audit log API answered HTTP 400."),
+            ({"status_code": 404, "json": {}}, "The audit log API answered HTTP 404."),
+            ({"text": "<html>proxy</html>"}, "The tool could not read the answer"),
+            ({"json": [1, 2]}, "The tool could not read the answer"),
+            ({"json": {"totalElements": 1}}, "The tool could not read the answer"),
+        ],
+    )
+    def test_an_answer_that_shows_neither_access_nor_no_access(
+        self, monkeypatch, httpx_mock, answer: dict, message: str
+    ) -> None:
+        """A 429 or 5xx after the retries, another 4xx, or an answer the tool cannot read."""
+        monkeypatch.setattr("cja_audit_log_monitor.client.time.sleep", lambda s: None)
+        set_env(monkeypatch, A)
+        httpx_mock.add_response(
+            url=IMS, json={"access_token": "t", "expires_in": 86399}, is_reusable=True
+        )
+        httpx_mock.add_response(url=API, is_reusable=True, **answer)
+        result = CliRunner().invoke(main, ["cli", "verify", "-F", "json"])
+        assert result.exit_code == 1
+        document = json.loads(result.stdout)
+        assert_shape(document, "live-test-v1")
+        step = document["product_access"]
+        assert (step["ok"], step["code"]) == (False, "product_check_failed")
+        assert step["message"].startswith(message)
+
+        text = CliRunner().invoke(main, ["cli", "verify"])
+        assert text.exit_code == 1
+        assert "  Log fetch: failed (product_check_failed). Adobe answered" in text.stdout
+
+    def test_no_answer_from_the_product_is_unreachable(self, monkeypatch, httpx_mock) -> None:
+        monkeypatch.setattr("cja_audit_log_monitor.client.time.sleep", lambda s: None)
         set_env(monkeypatch, A)
         _token(httpx_mock)
-        httpx_mock.add_response(url=API, text="<html>proxy</html>")
+        httpx_mock.add_exception(httpx.ConnectTimeout("slow"), url=API, is_reusable=True)
         result = CliRunner().invoke(main, ["cli", "verify", "-F", "json"])
         assert result.exit_code == 1
         step = json.loads(result.stdout)["product_access"]
         assert (step["ok"], step["code"]) == (False, "unreachable")
-        assert "non-JSON response" in step["message"]
+        assert "could not reach cja.adobe.io" in step["message"]
 
     def test_a_failed_sign_in_in_text(self, monkeypatch, httpx_mock) -> None:
         set_env(monkeypatch, A)

@@ -101,7 +101,7 @@ Each TUI view (`tui/screens/*.py`) subclasses `ContentView`, a plain widget that
 The tool follows version 1 of the Adobe credentials standard, which the Adobe tooling repos share. The standard says how a tool finds, checks, shows and protects the credential. `src/cja_audit_log_monitor/credentials.py` holds the lookup.
 
 - `tests/standard_cases/` holds a copy of the shared cases, the JSON shapes and the codes. `SOURCE.json` there records the commit they came from and a checksum for each file. Do not edit the copies. Copy them again with the `sync_cases.py` script of the standard.
-- `tests/test_standard_cases.py` runs every case against the tool.
+- `tests/test_standard_cases.py` runs every case against the tool. It skips a case with `until_rule` when the tool meets that Level 3 rule, because such a case tests a notice that only a tool without the rule prints. The tool meets every Level 3 rule that `known-differences.json` does not list.
 - `known-differences.json` lists the cases the tool does not pass, each with the reason. A listed case must fail and every other case must pass, so the list can only get shorter.
 
 ## Screenshots
