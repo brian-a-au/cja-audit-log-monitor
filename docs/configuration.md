@@ -78,6 +78,7 @@ Use a profile with `--profile`, e.g. `cja-audit-log-monitor --profile prod cli v
 - A profile name holds letters, digits, dots, underscores and hyphens. It starts with a letter or a digit, and it has 64 characters or fewer.
 - The keys are lower case. A key in upper case, e.g. `ORG_ID`, is not read, and the tool gives a warning. The tool accepts a `sandbox` key and does not use it. It ignores any other key.
 - A profile that does not exist is an error. The tool does not go on to another source.
+- A profile that is not valid JSON, or that does not hold one JSON object, is an error too. The tool does not go on to another source.
 
 ### Where the credential comes from
 
@@ -163,6 +164,8 @@ The CLI prints one line that starts with `Configuration error:` and names the pr
 The TUI does the same. It prints the line and does not open, so it never runs with settings from another place. If the file breaks while the TUI is open and you use **reload settings** in the config view, the TUI keeps the settings it has and says why.
 
 An error in the credential lookup is reported the same way, e.g. a profile that does not exist or a source that holds only some of the four fields.
+
+A config file or a profile that the tool cannot use is also reported this way, e.g. a file that is not valid YAML or JSON, or a `-c` file that does not exist. `cli config -F json` reports it with the code `file_unreadable`. See [Check the credential](cli.md#check-the-credential).
 
 ## 5. Verify
 

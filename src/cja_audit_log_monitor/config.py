@@ -25,7 +25,9 @@ except ImportError:  # pragma: no cover - pydantic-settings 2.0 has it in the so
 from .credentials import (
     CREDENTIAL_FIELDS,
     ConfigError,
+    CredentialError,
     CredentialReport,
+    file_unreadable,
     resolve_credential,
     warn_if_not_private,
 )
@@ -201,8 +203,10 @@ def load_config_with_report(
     3. Config file
     4. Default values
 
-    Raises CredentialError when the credential lookup fails, and ConfigError when a file
-    cannot be read or a setting is invalid. No credential at all is not an error here.
+    Raises CredentialError when the credential lookup fails, also with the code
+    ``file_unreadable`` when the config file or a profile cannot be used, and ConfigError
+    when ``.env`` cannot be read or a setting is invalid. No credential at all is not an
+    error here.
     """
     explicit = config_path is not None
     # A path the person named, with -c or with CJA_CONFIG_PATH, must be there.
@@ -211,13 +215,17 @@ def load_config_with_report(
         config_path = get_config_path()
 
     config_data: dict[str, Any] = {}
-    if explicit and profile is not None:
-        pass  # --profile with -c is an error of its own; the lookup below reports it
-    elif config_path.exists():
-        config_data = _read_config_file(config_path)
-    elif named:
-        problem = f"does not exist (given with {named})"
-        raise ConfigError(f"{config_path}: {problem}", f"{config_path.name}: {problem}")
+    try:
+        if explicit and profile is not None:
+            pass  # --profile with -c is an error of its own; the lookup below reports it
+        elif config_path.exists():
+            config_data = _read_config_file(config_path)
+        elif named:
+            raise file_unreadable(config_path, f"does not exist (given with {named})")
+    except CredentialError as error:
+        # The lookup stops at the file, so the config check reports no source.
+        error.report = CredentialReport(error=error)
+        raise
 
     report = resolve_credential(
         profile=profile, config_data=config_data, config_path=config_path, config_is_flag=explicit
@@ -265,7 +273,9 @@ def _set_outside_file(field: str) -> bool:
     try:
         from dotenv import dotenv_values
 
-        return any(str(name).lower() == field for name in dotenv_values(env_file))
+        # Only the names are read, so no value is filled in from another variable.
+        names = dotenv_values(env_file, interpolate=False)
+        return any(str(name).lower() == field for name in names)
     except Exception:  # pragma: no cover - CJASettings() already failed on an unreadable .env
         return False
 
@@ -277,14 +287,14 @@ def _settings_error_field(error: Exception) -> str:
 
 
 def _read_config_file(config_path: Path) -> dict[str, Any]:
-    """Parse the YAML config file. Every failure is a ConfigError that never shows content.
+    """Parse the YAML config file. Every failure is ``file_unreadable`` and never shows content.
 
     Each error is raised ``from None``: a chained exception would carry the parsed data
     (and the secret) into a traceback.
     """
 
-    def fail(problem: str) -> ConfigError:
-        return ConfigError(f"{config_path}: {problem}", f"{config_path.name}: {problem}")
+    def fail(problem: str) -> CredentialError:
+        return file_unreadable(config_path, problem)
 
     try:
         warn_if_not_private(config_path)
@@ -295,7 +305,7 @@ def _read_config_file(config_path: Path) -> dict[str, Any]:
             yaml_config = yaml.safe_load(f)
     except yaml.YAMLError as e:
         detail = (str(e).strip().splitlines() or ["unknown error"])[0]
-        raise fail(f"not valid YAML ({detail})") from None
+        raise fail(f"not valid YAML or JSON ({detail})") from None
     except UnicodeDecodeError:
         raise fail("not valid UTF-8 text") from None
     except IsADirectoryError:

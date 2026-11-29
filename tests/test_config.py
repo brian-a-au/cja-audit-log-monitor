@@ -538,6 +538,7 @@ class TestNamedConfigFileMustExist:
             load_config(missing)
         assert str(info.value) == f"{missing}: does not exist (given with -c)"
         assert info.value.summary == "missing.yaml: does not exist (given with -c)"
+        assert info.value.code == "file_unreadable"  # type: ignore[attr-defined]
 
     def test_a_dangling_symlink_is_an_error(self, tmp_path) -> None:
         link = tmp_path / "link.yaml"

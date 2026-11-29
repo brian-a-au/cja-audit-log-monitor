@@ -442,10 +442,11 @@ See [Alert Rules](alert-rules.md) for how to write rules.
 - `profile` is the name of the profile in use, or null.
 - `sources` lists every source that the tool read and that holds a credential field, highest first. When `--profile` or a credential in the `-c` file is used, the profile that `CJA_PROFILE` names is listed below it with `skipped` set to `lower_priority`. The tool does not use that profile, so it leaves it out when the file is missing or cannot be read, and it gives no warning about that file. Each one has `kind`, `name`, `path`, `used`, `fields` and `skipped`. `fields` holds the names of the fields and never their values. A source with only some of the fields has `skipped` set to `partial` and a `missing` list.
 - `credential` holds `org_id`, the masked `client_id`, `secret_set` and `scopes`.
-- `problems` lists what is wrong. Each one has a `code` and a `message`. The codes are `no_credential`, `partial_source`, `profile_not_found`, `invalid_profile_name` and `profile_and_config_both_given`.
+- `problems` lists what is wrong. Each one has a `code` and a `message`. The codes are `no_credential`, `partial_source`, `profile_not_found`, `file_unreadable`, `invalid_profile_name` and `profile_and_config_both_given`.
+  - `file_unreadable` means that a file the tool reads for the credential cannot be used. This is a `-c` file or a `CJA_CONFIG_PATH` file that does not exist, and a profile, a `-c` file or the default config file that is a folder, cannot be read, is not valid YAML or JSON, or does not hold one mapping of settings. The message names the file and the problem. The tool then does not look in a lower source, and `sources` is empty.
 - `notices` is always an empty list in this tool.
 
-`cli config` exits 0 only when `ok` is true. It exits 1 when `ok` is false, e.g. when it finds no credential or when a profile does not exist. With `-F json` it still writes the document on stdout before it exits 1.
+`cli config` exits 0 only when `ok` is true. It exits 1 when `ok` is false, e.g. when it finds no credential or when a profile does not exist. With `-F json` it still writes the document on stdout before it exits 1. Without `-F json`, a file that cannot be used gives one line on stderr that starts with `Configuration error:`. Every other command, and the TUI, stops with the same line and exits 1, and the TUI does not open.
 
 `cli verify` tests the credential in two steps and reports each one:
 
@@ -459,10 +460,10 @@ A failed step shows a code and what to do about it, e.g. `Sign-in: failed (bad_s
 | `bad_client_id` | Sign-in | Adobe does not know the client ID. |
 | `bad_secret` | Sign-in | Adobe knows the client ID and rejected the secret. |
 | `scopes_rejected` | Sign-in | Adobe rejected one or more scopes. |
-| `sign_in_failed` | Sign-in | Sign-in failed for another reason. The message holds Adobe's own text, cut to 200 characters. |
+| `sign_in_failed` | Sign-in | Sign-in failed for another reason. This includes a 429 or 5xx answer, because the tool tries to sign in once. The message names the HTTP status and holds Adobe's own text, cut to 200 characters. For a 429 or 5xx answer it also says that the cause can be at Adobe, so wait a few minutes and try again. |
 | `no_product_access` | Log fetch | The audit log API answered 401 or 403. Add the Customer Journey Analytics API and the Adobe Experience Platform API to the credential, and add its technical account to a CJA product profile. An empty list of audit logs does not mean that access is missing. |
-| `product_check_failed` | Log fetch | The audit log API answered, but the answer does not show whether the credential has access. This is a 429 or 5xx answer that was still there after the retries, another 4xx answer, or an answer that the tool could not read. The message names the HTTP status, or says that the tool could not read the answer. |
-| `unreachable` | Either | No answer came, e.g. the connection failed or timed out. At sign-in, it also means that the answer did not come from Adobe's sign-in service, e.g. a 200 answer with no token. |
+| `product_check_failed` | Log fetch | The audit log API answered, but the answer does not show whether the credential has access. This is a 429 or 5xx answer that was still there after the retries, another 4xx answer, or an answer that the tool could not read. The message names the HTTP status, or says that the tool could not read the answer. Adobe's own text in the message is cut to 200 characters. The code is also `product_check_failed` when the API answered 401, and the tool then could not get a new token from the sign-in service. The message then starts with `The tool could not sign in again to fetch the logs.` and gives the reason. |
+| `unreachable` | Either | No answer came, e.g. the connection failed or timed out. At sign-in, it also means that the answer did not come from Adobe's sign-in service, e.g. a 200 answer with no token. When the log fetch has to sign in again after a 401, and that sign-in gets no answer or an answer that did not come from Adobe, the log fetch is `unreachable` too. |
 
 `cli verify -F json` writes one JSON document with these keys:
 

@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from .auth import TokenManager, redact
+from .auth import AuthenticationError, TokenManager, redact
 from .config import CJASettings
 from .models import AuditLogEntry, AuditLogQuery, AuditLogResponse, ComponentType
 
@@ -66,7 +66,16 @@ def _product_failure(error: Exception) -> dict[str, str]:
     401 and 403 mean that access is missing. No answer at all is ``unreachable``. Any other
     answer, e.g. a 429 or 5xx after the retries, another 4xx or a body the tool cannot read,
     shows neither access nor missing access, so it is ``product_check_failed``.
+
+    The client signs in again after a 401. When that fails, the code is ``unreachable``
+    when the sign-in step would say so for the same answer, else ``product_check_failed``.
+    The first sign-in worked, so a failed second one does not show that access is missing.
     """
+    if isinstance(error, AuthenticationError):
+        return {
+            "code": "unreachable" if error.code == "unreachable" else "product_check_failed",
+            "message": f"The tool could not sign in again to fetch the logs. {error.detail}",
+        }
     status = getattr(error, "status_code", None)
     if status in (401, 403):
         return {"code": "no_product_access", "message": NO_PRODUCT_ACCESS}
@@ -289,8 +298,9 @@ class AuditLogsClient:
                 secret = self.settings.secret.get_secret_value()
                 detail_text = redact(str(error_detail), (token, secret), self.settings.client_id)
                 status = e.response.status_code
-                if len(detail_text) > 300:
-                    detail_text = detail_text[:299] + "\u2026"
+                # Adobe's text is cut to 200 characters after the secrets are removed.
+                if len(detail_text) > 200:
+                    detail_text = detail_text[:199] + "\u2026"
                 raise APIError(
                     f"API request failed: {status} - {detail_text}",
                     status_code=status,
@@ -533,8 +543,10 @@ class AuditLogsClient:
             # Fetch a single log entry to verify API access
             response = self.get_logs(AuditLogQuery(page_size=1))
         except Exception as e:
-            result["error"] = str(e)
-            result["product_access"] = {"ok": False, **_product_failure(e)}
+            failure = _product_failure(e)
+            # The text output shows this line. After a failed second sign-in it says so.
+            result["error"] = failure["message"] if isinstance(e, AuthenticationError) else str(e)
+            result["product_access"] = {"ok": False, **failure}
             return result
         result["connected"] = True
         result["total_logs_available"] = response.total_elements

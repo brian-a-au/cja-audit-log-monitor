@@ -14,6 +14,9 @@ from .models import TokenInfo
 
 logger = logging.getLogger(__name__)
 
+# Added to a sign-in error for HTTP 429 or a 5xx status, which can be a fault at Adobe.
+ADOBE_BUSY = "The cause can be at Adobe, so wait a few minutes and try again."
+
 # The shortest time, in seconds, a token is kept, so a lifetime of 0 does not cost an IMS
 # call per request. A token that really expires sooner gets a 401, and the client then
 # fetches a new one.
@@ -27,7 +30,8 @@ class AuthenticationError(Exception):
     answering 429 or 5xx. Bad or missing credentials are not transient.
 
     ``code`` is the sign-in code of the Adobe credentials standard that fits the failure.
-    ``detail`` is Adobe's own message, cut to 200 characters and with any secret removed.
+    ``detail`` names the HTTP status and gives Adobe's own message, with any secret removed
+    and cut to 200 characters. The tool's own words around it do not count toward the 200.
     """
 
     def __init__(
@@ -169,9 +173,13 @@ class TokenManager:
         except httpx.HTTPStatusError as e:
             error_detail, code, detail = self._parse_oauth_error(e)
             status = e.response.status_code
+            transient = status == 429 or status >= 500
+            if transient:
+                error_detail = f"{error_detail} {ADOBE_BUSY}"
+                detail = f"{detail} {ADOBE_BUSY}"
             raise AuthenticationError(
                 error_detail,
-                transient=status == 429 or status >= 500,
+                transient=transient,
                 code=code,
                 detail=detail,
             ) from None  # the httpx error holds the request, and the request holds the secret
@@ -185,9 +193,17 @@ class TokenManager:
             ) from None
 
     def _parse_oauth_error(self, e: httpx.HTTPStatusError) -> tuple[str, str, str]:
-        """Parse an OAuth error answer: a helpful message, the code, and Adobe's own text."""
+        """Parse an OAuth error answer: a helpful message, the code, and Adobe's own text.
+
+        The third value names the HTTP status, then gives Adobe's text when it has any.
+        """
         secret = self.settings.secret.get_secret_value()
         client_id = self.settings.client_id
+        status = e.response.status_code
+
+        def with_status(adobe_text: str) -> str:
+            return f"HTTP {status}: {adobe_text}" if adobe_text else f"HTTP {status}"
+
         try:
             error_data = e.response.json()
             raw_code = str(error_data.get("error", ""))
@@ -197,7 +213,6 @@ class TokenManager:
             error_code = _redact(raw_code, secret, client_id)[:100]
             error_desc = _redact(raw_desc, secret, client_id)
         except Exception:
-            status = e.response.status_code
             body = _redact(e.response.text, secret, client_id)
             if status == 401:
                 text = "401 Unauthorized: Check that credentials are current and not regenerated."
@@ -209,7 +224,7 @@ class TokenManager:
                 )
             else:
                 text = f"OAuth authentication failed: {status} - {body}"
-            return text, "sign_in_failed", body or f"HTTP {status}"
+            return text, "sign_in_failed", with_status(body)
 
         if raw_code == "invalid_client":
             text = (
@@ -228,9 +243,8 @@ class TokenManager:
                 "Ensure OAuth Server-to-Server is enabled in Developer Console."
             )
         else:
-            text = f"OAuth error ({e.response.status_code}): {error_code} - {error_desc}"
-        detail = error_desc or error_code or f"HTTP {e.response.status_code}"
-        return text, code, detail
+            text = f"OAuth error ({status}): {error_code} - {error_desc}"
+        return text, code, with_status(error_desc or error_code)
 
     def get_auth_headers(self) -> dict[str, str]:
         """Get headers with authentication for API requests."""
