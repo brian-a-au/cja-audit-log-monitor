@@ -4631,6 +4631,32 @@ async def test_tui_shows_a_warning_logged_on_a_worker_thread(mock_app_state) -> 
         )
 
 
+async def test_a_warning_from_a_worker_does_not_wait_for_the_ui_thread(mock_app_state) -> None:
+    """Logging on a worker thread returns at once, even while the UI thread is busy.
+
+    Python's logging holds the handler's lock while the handler shows a record. If the
+    worker waited there for the UI thread, a warning logged on the UI thread at the same
+    time would wait for that lock, and both threads would wait for ever.
+    """
+    import logging
+    import threading
+
+    app = _make_app(mock_app_state)
+    async with app.run_test(size=(140, 40), notifications=True) as pilot:
+        await pilot.pause()
+        log = logging.getLogger("cja_audit_log_monitor.notifications")
+        worker = threading.Thread(target=log.warning, args=("from a worker",), daemon=True)
+        worker.start()
+        worker.join(5)  # blocks the UI thread on purpose while the worker logs
+        assert not worker.is_alive(), "the worker's log call waited for the UI thread"
+        log.warning("from the UI thread")
+        assert await _wait_for(
+            lambda: {"from a worker", "from the UI thread"}
+            <= {n.message for n in app._notifications},
+            pilot,
+        )
+
+
 async def test_toast_log_handler_is_removed_after_the_app_ends(mock_app_state) -> None:
     import logging
 
