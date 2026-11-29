@@ -460,8 +460,9 @@ A failed step shows a code and what to do about it, e.g. `Sign-in: failed (bad_s
 | `bad_secret` | Sign-in | Adobe knows the client ID and rejected the secret. |
 | `scopes_rejected` | Sign-in | Adobe rejected one or more scopes. |
 | `sign_in_failed` | Sign-in | Sign-in failed for another reason. The message holds Adobe's own text, cut to 200 characters. |
-| `no_product_access` | Log fetch | The audit log API answered 401 or 403. Add the Customer Journey Analytics API and the Adobe Experience Platform API to the credential, and add its technical account to a CJA product profile. |
-| `unreachable` | Either | The tool could not reach Adobe, or the answer was not one it could read. |
+| `no_product_access` | Log fetch | The audit log API answered 401 or 403. Add the Customer Journey Analytics API and the Adobe Experience Platform API to the credential, and add its technical account to a CJA product profile. An empty list of audit logs does not mean that access is missing. |
+| `product_check_failed` | Log fetch | The audit log API answered, but the answer does not show whether the credential has access. This is a 429 or 5xx answer that was still there after the retries, another 4xx answer, or an answer that the tool could not read. The message names the HTTP status, or says that the tool could not read the answer. |
+| `unreachable` | Either | No answer came, e.g. the connection failed or timed out. At sign-in, it also means that the answer did not come from Adobe's sign-in service, e.g. a 200 answer with no token. |
 
 `cli verify -F json` writes one JSON document with these keys:
 

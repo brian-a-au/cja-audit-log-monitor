@@ -60,6 +60,29 @@ NO_PRODUCT_ACCESS = (
 )
 
 
+def _product_failure(error: Exception) -> dict[str, str]:
+    """The code and message of a failed log fetch (Adobe credentials standard, L2.5 and L2.6).
+
+    401 and 403 mean that access is missing. No answer at all is ``unreachable``. Any other
+    answer, e.g. a 429 or 5xx after the retries, another 4xx or a body the tool cannot read,
+    shows neither access nor missing access, so it is ``product_check_failed``.
+    """
+    status = getattr(error, "status_code", None)
+    if status in (401, 403):
+        return {"code": "no_product_access", "message": NO_PRODUCT_ACCESS}
+    if getattr(error, "network", False):
+        return {"code": "unreachable", "message": str(error)}
+    if status is not None and status != 200:
+        return {
+            "code": "product_check_failed",
+            "message": f"The audit log API answered HTTP {status}. {error}",
+        }
+    return {
+        "code": "product_check_failed",
+        "message": f"The tool could not read the answer of the audit log API. {error}",
+    }
+
+
 class APIError(Exception):
     """Raised when API request fails."""
 
@@ -511,12 +534,7 @@ class AuditLogsClient:
             response = self.get_logs(AuditLogQuery(page_size=1))
         except Exception as e:
             result["error"] = str(e)
-            no_access = getattr(e, "status_code", None) in (401, 403)
-            result["product_access"] = {
-                "ok": False,
-                "code": "no_product_access" if no_access else "unreachable",
-                "message": NO_PRODUCT_ACCESS if no_access else str(e),
-            }
+            result["product_access"] = {"ok": False, **_product_failure(e)}
             return result
         result["connected"] = True
         result["total_logs_available"] = response.total_elements
