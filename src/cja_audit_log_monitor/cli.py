@@ -302,7 +302,7 @@ def get_client(config_path: Path | None = None) -> tuple[AuditLogsClient, CJASet
     return client, settings
 
 
-_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{8}$")
+_DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}|\d{8}")
 _HAS_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 _DATE_FORMS = "use YYYY-MM-DD, YYYYMMDD, or an ISO date and time such as 2026-01-15T10:00Z"
 
@@ -320,7 +320,7 @@ def parse_date(date_str: str | None, end_of_day: bool = False) -> datetime | Non
     normalized = date_str.strip()
     if normalized.endswith(("Z", "z")):
         normalized = normalized[:-1] + "+00:00"
-    date_only = bool(_DATE_ONLY.match(normalized))
+    date_only = bool(_DATE_ONLY.fullmatch(normalized))
     if not date_only and not _HAS_TIME.match(normalized):
         raise click.BadParameter(f"{date_str!r} is not a date: {_DATE_FORMS}")
     try:
@@ -1277,7 +1277,7 @@ def config(ctx: click.Context, output_format: str) -> None:
 def actions(ctx: click.Context) -> None:
     """List available action types."""
     console.print("[bold]Available Action Types[/bold]\n")
-    for action in ActionType:
+    for action in list(ActionType):
         console.print(f"  {action.value}")
 
 
@@ -1286,7 +1286,7 @@ def actions(ctx: click.Context) -> None:
 def components(ctx: click.Context) -> None:
     """List available component types."""
     console.print("[bold]Available Component Types[/bold]\n")
-    for comp in ComponentType:
+    for comp in list(ComponentType):
         console.print(f"  {comp.value}")
 
 

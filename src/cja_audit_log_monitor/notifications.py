@@ -52,6 +52,7 @@ class _RedactWebhookUrls(logging.Filter):
         try:
             self._secret_urls.add(str(httpx.URL(url)))
         except Exception:
+            # httpx cannot read the URL, so it cannot log it in another form either.
             pass
 
     def filter(self, record: logging.LogRecord) -> bool:

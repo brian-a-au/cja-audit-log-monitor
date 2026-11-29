@@ -2,14 +2,21 @@
 
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 
 from cja_audit_log_monitor.models import AuditLogEntry, NotificationConfig, WebhookConfig
 from cja_audit_log_monitor.notifications import NotificationManager, slack_escape
+
+
+def _hosts(text: str) -> set[str | None]:
+    """The host name of each URL in ``text``."""
+    return {urlsplit(url).hostname for url in re.findall(r"https?://[^\s)]+", text)}
 
 
 def _first_failure(manager: NotificationManager) -> str | None:
@@ -290,7 +297,7 @@ class TestFailureWarning:
         manager.send_webhook(webhook, {"x": 1})
         warning = _first_failure(manager)
         assert warning is not None
-        assert "hook.example.com" in warning
+        assert _hosts(warning) == {"hook.example.com"}
 
     def test_anomaly_path_tracks_slack_failure(self, httpx_mock):
         """notify_anomaly's Slack path participates in failure tracking."""
@@ -484,7 +491,7 @@ class TestNoSecretLeaks:
         assert "SECRET" not in caplog.text
         warning = _first_failure(manager)
         assert warning is not None and "SECRET" not in warning
-        assert "hook.example.com" in warning
+        assert _hosts(warning) == {"hook.example.com"}
 
     def test_webhook_connection_error_hides_secret(self, httpx_mock, caplog):
         url = "https://hook.example.com/h?token=SECRET"

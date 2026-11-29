@@ -65,8 +65,6 @@ class TestAuditLogsClient:
         httpx_mock: HTTPXMock,
     ) -> None:
         """Test fetching logs with query parameters."""
-        import re
-
         httpx_mock.add_response(
             url=re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*"),
             json=sample_api_response,
@@ -90,8 +88,6 @@ class TestAuditLogsClient:
         httpx_mock: HTTPXMock,
     ) -> None:
         """Test fetching all logs with pagination."""
-        import re
-
         # Match any request to the audit logs endpoint
         httpx_mock.add_response(
             url=re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*"),
@@ -167,8 +163,6 @@ class TestClientContextManager:
         httpx_mock: HTTPXMock,
     ) -> None:
         """Test using client as context manager."""
-        import re
-
         httpx_mock.add_response(
             url="https://ims-na1.adobelogin.com/ims/token/v3",
             json={
@@ -205,8 +199,6 @@ class TestGetLogsSample:
         }
 
     def test_returns_entries_and_true_total(self, client, httpx_mock) -> None:
-        import re
-
         httpx_mock.add_response(
             url=re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*"),
             json=self._page(1000, 0, 28775, last=False),
@@ -217,8 +209,6 @@ class TestGetLogsSample:
         assert total == 28775
 
     def test_uses_largest_page_size(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*")
         for start in (0, 1000, 2000):
             httpx_mock.add_response(url=url, json=self._page(1000, start, 5000, last=False))
@@ -231,8 +221,6 @@ class TestGetLogsSample:
         assert total == 5000
 
     def test_stops_when_a_page_adds_nothing_new(self, client, httpx_mock) -> None:
-        import re
-
         httpx_mock.add_response(
             url=re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*"),
             json=self._page(10, 0, 5000, last=False),
@@ -245,8 +233,6 @@ class TestGetLogsSample:
         assert len(paged) == 10
 
     def test_negative_page_count_still_stops_on_a_repeated_page(self, client, httpx_mock) -> None:
-        import re
-
         page = {**self._page(10, 0, 5000, last=False), "totalPages": -1}
         calls: list[int] = []
 
@@ -267,8 +253,6 @@ class TestGetLogsSample:
         assert len(calls) == 2
 
     def test_small_result_stops_at_last_page(self, client, httpx_mock) -> None:
-        import re
-
         httpx_mock.add_response(
             url=re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*"),
             json=self._page(3, 0, 3, last=True),
@@ -279,8 +263,6 @@ class TestGetLogsSample:
         assert total == 3
 
     def test_does_not_change_callers_query(self, client, httpx_mock) -> None:
-        import re
-
         from cja_audit_log_monitor.models import AuditLogQuery
 
         httpx_mock.add_response(
@@ -298,8 +280,6 @@ class TestPagingStops:
     """Paging must end even if the API never reports a last page."""
 
     def test_paginated_stops_at_total_pages(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*")
         for entry_id in ("a", "b"):
             httpx_mock.add_response(
@@ -316,8 +296,6 @@ class TestPagingStops:
         assert len(entries) == 2
 
     def test_paginated_requests_page_number(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*")
         for entry_id in ("a", "b"):
             httpx_mock.add_response(
@@ -335,8 +313,6 @@ class TestPagingStops:
         assert "pageNumber=0" in urls[0] and "pageNumber=1" in urls[1]
 
     def test_sample_stops_at_total_pages(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*")
         for entry_id in ("a", "b"):
             httpx_mock.add_response(
@@ -358,8 +334,6 @@ class TestPagingDedup:
     """Entries repeated across a page boundary (new events arriving) are dropped."""
 
     def test_sample_drops_repeated_ids(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*")
         httpx_mock.add_response(
             url=url,
@@ -379,8 +353,6 @@ class TestPagingDedup:
         assert [e.id for e in entries] == ["a", "b", "c"]
 
     def test_paginated_drops_repeated_ids(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*")
         httpx_mock.add_response(
             url=url,
@@ -405,8 +377,6 @@ class TestGetAllLogsPageSize:
 
     @staticmethod
     def _mock(httpx_mock):
-        import re
-
         httpx_mock.add_response(
             url=re.compile(r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*"),
             json={"content": [{"id": "a"}], "totalElements": 1, "totalPages": 1, "last": True},
@@ -580,8 +550,6 @@ class TestPagedQueryIsCopied:
     URL = r"https://cja\.adobe\.io/auditlogs/api/v1/auditlogs.*"
 
     def test_paginated_leaves_callers_query_alone(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(self.URL)
         for entry_id in ("a", "b"):
             httpx_mock.add_response(
@@ -599,8 +567,6 @@ class TestPagedQueryIsCopied:
         assert query.page == 0
 
     def test_stops_on_empty_page_without_last_key(self, client, httpx_mock) -> None:
-        import re
-
         url = re.compile(self.URL)
         for content in ([{"id": "a"}], [{"id": "b"}], []):
             httpx_mock.add_response(url=url, json={"content": content, "totalPages": 5})
