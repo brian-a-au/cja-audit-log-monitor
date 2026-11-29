@@ -1,0 +1,4 @@
+- A sign-in error from Adobe that repeats the client secret no longer shows it. The tool already removed a `client_secret=` pair from the error text. It now also removes the secret itself wherever the answer holds it.
+- A sign-in error could still show the end of a client secret that holds `&` or a space. The tool now removes the whole secret first.
+- An error from Adobe that repeats the client ID now shows it masked, e.g. `aaaa****4444`. An error from the API that repeats the access token or the client secret no longer shows them.
+- A `${NAME}` in a credential field in `.env` is now read as written. Before, the tool replaced it with the value of the environment variable `NAME`, so a secret that holds `${` was changed, and a field could come from the environment when `.env` was the place in use.

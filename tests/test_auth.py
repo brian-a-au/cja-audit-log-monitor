@@ -6,6 +6,7 @@ import time
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from pytest_httpx import HTTPXMock
 
 from cja_audit_log_monitor.auth import AuthenticationError, TokenManager
@@ -168,6 +169,33 @@ def test_oauth_error_body_redacted(httpx_mock: HTTPXMock, sample_settings) -> No
     with pytest.raises(AuthenticationError) as info:
         TokenManager(sample_settings).get_token()
     assert "TOPSECRET" not in str(info.value)
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_oauth_error_that_repeats_the_secret_is_redacted(
+    httpx_mock: HTTPXMock, sample_settings, as_json: bool
+) -> None:
+    secret = "fake secret/with+marks"
+    settings = sample_settings.model_copy(update={"secret": SecretStr(secret)})
+    text = f"the secret {secret} is wrong, sent as fake+secret%2Fwith%2Bmarks"
+    answer = {"json": {"error": secret, "error_description": text}} if as_json else {"text": text}
+    httpx_mock.add_response(url=re.compile(".*/ims/token/v3"), status_code=400, **answer)
+    with pytest.raises(AuthenticationError) as info:
+        TokenManager(settings).get_token()
+    for shown in (str(info.value), info.value.detail):
+        assert "with" not in shown
+        assert "is wrong" in shown
+
+
+def test_the_code_is_found_before_the_secret_is_removed(
+    httpx_mock: HTTPXMock, sample_settings
+) -> None:
+    settings = sample_settings.model_copy(update={"secret": SecretStr("secret")})
+    answer = {"error": "invalid_client", "error_description": "invalid client_secret parameter"}
+    httpx_mock.add_response(url=re.compile(".*/ims/token/v3"), status_code=401, json=answer)
+    with pytest.raises(AuthenticationError) as info:
+        TokenManager(settings).get_token()
+    assert info.value.code == "bad_secret"
 
 
 def test_token_info_repr_hides_token() -> None:
@@ -388,3 +416,62 @@ class TestImsMessages:
         assert manager._token_expiry is not None
         kept = manager._token_expiry - datetime.now(UTC)
         assert timedelta(seconds=55) < kept <= timedelta(seconds=60)
+
+
+@pytest.mark.parametrize("secret", ["abc&def12345", "my secret 1234", "x=1&client_secret=zz99"])
+def test_a_secret_with_a_separator_is_removed_whole(
+    httpx_mock: HTTPXMock, sample_settings, secret: str
+) -> None:
+    settings = sample_settings.model_copy(update={"secret": SecretStr(secret)})
+    answer = {"error": "invalid_request", "error_description": f"rejected client_secret={secret}"}
+    httpx_mock.add_response(url=re.compile(".*/ims/token/v3"), status_code=400, json=answer)
+    with pytest.raises(AuthenticationError) as info:
+        TokenManager(settings).get_token()
+    for shown in (str(info.value), info.value.detail):
+        assert secret[-4:] not in shown
+        assert "rejected" in shown
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_oauth_error_that_repeats_the_client_id_masks_it(
+    httpx_mock: HTTPXMock, sample_settings, as_json: bool
+) -> None:
+    client_id = "aaaa1111bbbb2222cccc3333dddd4444"
+    settings = sample_settings.model_copy(update={"client_id": client_id})
+    text = f"invalid client_id {client_id}"
+    answer = (
+        {"json": {"error": "invalid_client", "error_description": text}}
+        if as_json
+        else {"text": text}
+    )
+    httpx_mock.add_response(url=re.compile(".*/ims/token/v3"), status_code=400, **answer)
+    with pytest.raises(AuthenticationError) as info:
+        TokenManager(settings).get_token()
+    for shown in (str(info.value), info.value.detail):
+        assert "1111bbbb" not in shown
+        assert "aaaa****4444" in shown
+
+
+def test_a_sign_in_error_does_not_carry_the_request(httpx_mock: HTTPXMock, sample_settings) -> None:
+    """The request body holds the secret, so the httpx error is not chained."""
+    httpx_mock.add_response(url=re.compile(".*/ims/token/v3"), status_code=400, text="no")
+    with pytest.raises(AuthenticationError) as info:
+        TokenManager(sample_settings).get_token()
+    assert info.value.__cause__ is None
+
+    httpx_mock.add_exception(httpx.ConnectError("refused"), url=re.compile(".*/ims/token/v3"))
+    with pytest.raises(AuthenticationError) as info:
+        TokenManager(sample_settings).get_token()
+    assert info.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "answer", [{"access_token": {"a": 1}}, {"access_token": "x", "expires_in": "soon"}]
+)
+def test_a_200_answer_with_an_unreadable_token_is_unreachable(
+    httpx_mock: HTTPXMock, sample_settings, answer: dict
+) -> None:
+    httpx_mock.add_response(url=re.compile(".*/ims/token/v3"), json=answer)
+    with pytest.raises(AuthenticationError) as info:
+        TokenManager(sample_settings).get_token()
+    assert info.value.code == "unreachable"
