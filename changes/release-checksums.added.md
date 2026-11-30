@@ -1,0 +1,1 @@
+- The GitHub release now holds a `SHA256SUMS` file with the checksums of the wheel and the sdist, as the other Adobe tooling releases do.
