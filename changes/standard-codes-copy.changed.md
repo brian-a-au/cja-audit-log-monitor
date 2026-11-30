@@ -1,0 +1,1 @@
+- The copy of the Adobe credentials standard in `tests/standard_cases/` now comes from a newer commit. Its codes file lists four new notice codes, among them `variable_name_case`, which this tool prints. Nothing that the tool does or prints changes.
