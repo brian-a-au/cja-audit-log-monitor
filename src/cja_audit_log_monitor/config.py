@@ -369,15 +369,16 @@ def create_default_config(config_path: Path | None = None) -> Path:
     if config_path is None:
         config_path = get_config_path()
 
-    # Every folder that this call creates is 0700, not only the last one.
-    new_folders = []
-    folder = config_path.parent
-    while not folder.exists():
-        new_folders.append(folder)
-        folder = folder.parent
-    config_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for folder in new_folders:
-        folder.chmod(0o700)  # mkdir's mode is masked by the umask
+    # Every folder that this call creates is 0700, not only the last one. The folders are
+    # made in the order the system walks the path. A ".." names a folder that is already
+    # there, so it is never made or changed: "a/new/../c" makes "a/new" and "a/c", and
+    # "a" keeps its mode. A root that does not exist, e.g. a missing drive, is an OSError.
+    folder = Path(config_path.parent.absolute().anchor)
+    for part in config_path.parent.absolute().parts[1:]:
+        folder = folder / part
+        if part != ".." and not folder.exists():
+            folder.mkdir(mode=0o700)
+            folder.chmod(0o700)  # mkdir's mode is masked by the umask
 
     if config_path.is_symlink():
         raise ConfigError(f"{config_path} is a symlink; give the path of a real file")

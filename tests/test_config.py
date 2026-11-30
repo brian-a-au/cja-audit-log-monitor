@@ -235,6 +235,18 @@ class TestPrivateConfigFiles:
         assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o755
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
+    def test_init_does_not_change_a_folder_named_with_dot_dot(self, tmp_path: Path) -> None:
+        """``existing/new/../c`` passes through ``existing``, which keeps its mode."""
+        existing = tmp_path / "existing"
+        existing.mkdir()
+        existing.chmod(0o755)
+        path = existing / "new" / ".." / "c" / "config.yaml"
+        create_default_config(path)
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o755
+        assert stat.S_IMODE((existing / "c").stat().st_mode) == 0o700
+        assert stat.S_IMODE((existing / "new").stat().st_mode) == 0o700
+        assert (existing / "c" / "config.yaml").is_file()
+
     def test_overwrite_keeps_file_private(self, tmp_path: Path) -> None:
         path = tmp_path / "config.yaml"
         path.write_text("x: 1\n")
@@ -721,3 +733,10 @@ class TestUnusableDotEnv:
         assert result.exit_code == 1
         assert "Configuration error: .env is not UTF-8 text" in result.output
         assert "Unexpected error" not in result.output
+
+
+def test_init_stops_at_a_root_that_does_not_exist(tmp_path, monkeypatch) -> None:
+    """A drive that is not there, e.g. on Windows, is an error and not an endless loop."""
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    with pytest.raises(OSError):
+        create_default_config(tmp_path / "missing" / "config.yaml")
