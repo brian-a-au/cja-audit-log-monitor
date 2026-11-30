@@ -1,6 +1,7 @@
 """Tests for configuration module."""
 
 import logging
+import os
 import re
 import stat
 import sys
@@ -213,6 +214,25 @@ class TestPrivateConfigFiles:
         folder = tmp_path / "d"
         path = create_default_config(folder / "config.yaml")
         assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    def test_init_makes_every_folder_it_creates_private(self, tmp_path: Path) -> None:
+        """Under any umask, each new folder is 0700, and a folder that was there is kept."""
+        from click.testing import CliRunner
+
+        from cja_audit_log_monitor.cli import main
+
+        tmp_path.chmod(0o755)
+        path = tmp_path / "a" / "b" / "c" / "config.yaml"
+        old_umask = os.umask(0o002)
+        try:
+            result = CliRunner().invoke(main, ["-c", str(path), "cli", "init"])
+        finally:
+            os.umask(old_umask)
+        assert result.exit_code == 0, result.output
+        for folder in (path.parent, path.parent.parent, path.parent.parent.parent):
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
+        assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o755
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
     def test_overwrite_keeps_file_private(self, tmp_path: Path) -> None:

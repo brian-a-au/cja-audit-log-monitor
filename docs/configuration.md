@@ -55,7 +55,9 @@ SCOPES=your_scopes_from_developer_console
 
 If you work from a clone of the repository, copy `.env.example` to `.env` and fill it in. The repository's `.gitignore` already covers `.env`.
 
-The variable names have no prefix, and case does not matter. `ORG_ID` must end with `@AdobeOrg`.
+The variable names have no prefix. Write them in upper case. `ORG_ID` must end with `@AdobeOrg`.
+
+Today the tool also reads the four names in another case, e.g. `secret`. In the environment, the upper case name wins. In `.env`, a later line wins, whatever the case of its name, so a `secret` line after a `SECRET` line replaces its value. A later release will read only the upper case names. When a name in another case gives a credential field or replaces one, the tool prints a notice with the code `variable_name_case` that names it.
 
 The tool reads `.env` only from the folder you run it in. It does not look in parent folders, and it does not copy the values into the environment. It reads each of the four credential values as written, so a reference to another variable, e.g. `${MY_SECRET}`, is not filled in.
 
@@ -120,9 +122,9 @@ The tool looks for the config file in this order:
 
 ### The file is private
 
-When `cli init` creates the folder, it makes it so that only you can open it (mode 0700). It does not change a folder that already exists. It refuses to write through a symbolic link. It creates the file so that only you can read it (mode 0600). The file can hold webhook URLs and `Authorization` headers, so keep it that way.
+When `cli init` creates the folder, it makes it so that only you can open it (mode 0700). This holds for each folder above it that `cli init` creates too. It does not change a folder that already exists. It refuses to write through a symbolic link. It creates the file so that only you can read it (mode 0600). The file can hold webhook URLs and `Authorization` headers, so keep it that way.
 
-If other users can read the file, the tool gives a warning each time it loads the file. The warning suggests `chmod 600` with the file's path. The tool gives the same warning for a profile, and for a `.env` file that holds a credential field.
+If other users can read the file, the tool gives a warning once each time it runs. The TUI does not repeat it when it loads the settings again. The warning suggests `chmod 600` with the file's path. The tool gives the same warning for a profile, and for a `.env` file that holds a credential field.
 
 ### Which value wins
 

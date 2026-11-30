@@ -43,6 +43,7 @@ from .credentials import (
     CredentialError,
     CredentialReport,
     Source,
+    forget_shown,
     mask_client_id,
     mask_secret,
 )
@@ -418,6 +419,7 @@ def main(ctx: click.Context, verbose: bool, config: Path | None, profile: str | 
     Use 'cja-audit-log-monitor cli <command>' for traditional CLI commands.
     """
     setup_logging(verbose)
+    forget_shown()  # a new run: each warning and notice shows once in it
     _tolerate_narrow_encodings()
     ctx.ensure_object(dict)
     ctx.obj["verbose"] = verbose
@@ -1226,11 +1228,12 @@ def config(ctx: click.Context, output_format: str) -> None:
 
     try:
         settings, report = load_settings(config_path)
-    except CredentialError as e:
-        # The lookup failed: JSON still reports the sources and the problem.
-        if output_format != "json" or e.report is None:
+    except ConfigError as e:
+        # The lookup failed, or a setting is invalid: JSON still reports the sources and
+        # the problem. A failure before the lookup reports no source.
+        if output_format != "json":
             raise
-        emit_json(e.report.as_json(__version__))
+        emit_json((e.report or CredentialReport(error=e)).as_json(__version__))
         sys.exit(1)
 
     # The exit code is 1 whenever the JSON document says "ok": false, in both formats.

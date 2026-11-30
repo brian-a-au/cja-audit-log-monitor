@@ -252,15 +252,23 @@ def load_config_with_report(
             source, short = str(config_path), config_path.name
         else:
             source = short = "environment or .env"
-        raise ConfigError(_validation_summary(source, e), _validation_summary(short, e)) from None
+        error = ConfigError(_validation_summary(source, e), _validation_summary(short, e))
+        raise _with_report(error, report) from None
     except SettingsError as e:
         # A JSON-valued env var or .env line (e.g. NOTIFICATIONS) that does not parse.
         # The message never holds the value; keep only the field name.
         field = _settings_error_field(e)
         text = f"environment or .env: {field}: not valid JSON"
-        raise ConfigError(text, text) from None
+        raise _with_report(ConfigError(text, text), report) from None
     finally:
         _config_file_data.reset(token)
+
+
+def _with_report(error: ConfigError, report: CredentialReport) -> ConfigError:
+    """Attach the lookup to an invalid setting, so the config check can still report it."""
+    error.report = report
+    report.error = error
+    return error
 
 
 def _set_outside_file(field: str) -> bool:
@@ -355,16 +363,21 @@ def _warn_nested_unknown_keys(config: dict[str, Any], path: Path) -> None:
 def create_default_config(config_path: Path | None = None) -> Path:
     """Create a default configuration file.
 
-    Only a folder that this call creates is made private (0700); an existing folder keeps
+    Each folder that this call creates is made private (0700); an existing folder keeps
     its mode. A symlink at ``config_path`` is refused, never followed.
     """
     if config_path is None:
         config_path = get_config_path()
 
-    created_folder = not config_path.parent.exists()
+    # Every folder that this call creates is 0700, not only the last one.
+    new_folders = []
+    folder = config_path.parent
+    while not folder.exists():
+        new_folders.append(folder)
+        folder = folder.parent
     config_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if created_folder:
-        config_path.parent.chmod(0o700)  # mkdir's mode is masked by the umask
+    for folder in new_folders:
+        folder.chmod(0o700)  # mkdir's mode is masked by the umask
 
     if config_path.is_symlink():
         raise ConfigError(f"{config_path} is a symlink; give the path of a real file")

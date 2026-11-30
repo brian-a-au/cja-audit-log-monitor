@@ -31,7 +31,7 @@ A usage error, e.g. an unknown flag or a value below the minimum, exits 2. See [
 
 `must be an https:// URL` means `API_BASE_URL` or `IMS_BASE_URL` uses plain http. Use https. Plain http is allowed only for `localhost` and `127.0.0.1`.
 
-If the tool keeps using old credentials after you edit `.env`, check your shell. The environment variables beat `.env`, and the names can be in any case, e.g. `org_id`. A profile named in `CJA_PROFILE` beats both. Run `cja-audit-log-monitor cli config` to see which place the tool uses. Run `unset CJA_PROFILE ORG_ID CLIENT_ID SECRET SCOPES` (and the lowercase names) to clear the variables.
+If the tool keeps using old credentials after you edit `.env`, check your shell. The environment variables beat `.env`. Today the names can also be in another case, e.g. `org_id`, and the tool then prints a `variable_name_case` notice, because a later release will read only the upper case names. A profile named in `CJA_PROFILE` beats both. Run `cja-audit-log-monitor cli config` to see which place the tool uses. Run `unset CJA_PROFILE ORG_ID CLIENT_ID SECRET SCOPES` (and the lowercase names) to clear the variables.
 
 If the error says that only some of the four credential fields are set, one place holds only part of a credential. The message names the place and the missing fields. Add the missing fields there, or remove the fields that are set there so that the tool goes on to the next place. The tool has no built-in scopes, so `SCOPES` is one of the four.
 
