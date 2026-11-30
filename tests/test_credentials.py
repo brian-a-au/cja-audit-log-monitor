@@ -1033,9 +1033,19 @@ def notice_lines(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if "[variable_name_case]" in r.getMessage()]
 
 
-def write_dotenv_lines(*lines: str) -> None:
-    Path(".env").write_text("".join(f"{line}\n" for line in lines))
+def write_dotenv_lines(*entries: tuple[str, dict | None]) -> None:
+    """Write ``.env`` with each name as given. The value is the fixture's field, or empty."""
+    lines = [f"{name}={fixture[name.lower()] if fixture else ''}\n" for name, fixture in entries]
+    Path(".env").write_text("".join(lines))
     Path(".env").chmod(0o600)
+
+
+def upper(fixture: dict) -> list[tuple[str, dict]]:
+    return [(name.upper(), fixture) for name in fixture]
+
+
+def lower(fixture: dict) -> list[tuple[str, dict]]:
+    return [(name, fixture) for name in fixture]
 
 
 class TestVariableNameCase:
@@ -1062,7 +1072,7 @@ class TestVariableNameCase:
     def test_a_later_lower_case_line_in_dotenv_still_wins_and_gives_the_notice(
         self, caplog
     ) -> None:
-        write_dotenv_lines(*(f"{k.upper()}={v}" for k, v in A.items()), f"secret={B['secret']}")
+        write_dotenv_lines(*upper(A), ("secret", B))
         settings, report = load_config_with_report()
         assert credential(settings) == {**A, "secret": B["secret"]}
         lines = notice_lines(caplog)
@@ -1070,7 +1080,7 @@ class TestVariableNameCase:
         assert B["secret"] not in caplog.text and A["secret"] not in caplog.text
 
     def test_an_empty_lower_case_line_in_dotenv_gives_the_notice(self, caplog) -> None:
-        write_dotenv_lines(*(f"{k.upper()}={v}" for k, v in A.items()), "secret=")
+        write_dotenv_lines(*upper(A), ("secret", None))
         with pytest.raises(CredentialError) as info:
             load_config()
         assert info.value.code == "partial_source"  # as today
@@ -1078,19 +1088,19 @@ class TestVariableNameCase:
         assert [n["code"] for n in info.value.report.notices] == ["variable_name_case"]
 
     def test_an_upper_case_line_after_a_lower_case_one_gives_no_notice(self, caplog) -> None:
-        write_dotenv_lines(f"secret={B['secret']}", *(f"{k.upper()}={v}" for k, v in A.items()))
+        write_dotenv_lines(("secret", B), *upper(A))
         settings, report = load_config_with_report()
         assert credential(settings) == A
         assert notice_lines(caplog) == [] and report.notices == []
 
     def test_the_same_value_in_both_cases_gives_no_notice(self, caplog) -> None:
-        write_dotenv_lines(*(f"{k.upper()}={v}" for k, v in A.items()), f"secret={A['secret']}")
+        write_dotenv_lines(*upper(A), ("secret", A))
         assert load_config_with_report()[1].notices == []
         assert notice_lines(caplog) == []
 
     def test_a_higher_source_gives_no_notice(self, caplog) -> None:
         write_profile("prod", A)
-        write_dotenv_lines(*(f"{k}={v}" for k, v in B.items()))
+        write_dotenv_lines(*lower(B))
         settings, report = load_config_with_report(profile="prod")
         assert credential(settings) == A
         assert report.notices == [] and notice_lines(caplog) == []
@@ -1100,7 +1110,7 @@ class TestVariableNameCase:
     ) -> None:
         """Today .env wins. The later release skips .env and uses the default config."""
         write_config(tmp_path / "config.yaml", B)
-        write_dotenv_lines(*(f"{k}={v}" for k, v in A.items()))
+        write_dotenv_lines(*lower(A))
         settings, report = load_config_with_report()
         assert credential(settings) == A
         lines = notice_lines(caplog)
@@ -1109,13 +1119,13 @@ class TestVariableNameCase:
             assert f"'{name}'" in lines[0]
 
     def test_the_notice_shows_once_per_run(self, caplog) -> None:
-        write_dotenv_lines(*(f"{k}={v}" for k, v in A.items()))
+        write_dotenv_lines(*lower(A))
         load_config()
         load_config()
         assert len(notice_lines(caplog)) == 1
 
     def test_the_config_check_lists_the_notice_and_prints_it_once(self, caplog) -> None:
-        write_dotenv_lines(*(f"{k.upper()}={v}" for k, v in A.items()), f"Secret={B['secret']}")
+        write_dotenv_lines(*upper(A), ("Secret", B))
         result = CliRunner().invoke(main, ["cli", "config", "-F", "json"])
         assert result.exit_code == 0, result.output
         document = json.loads(result.stdout)
@@ -1127,7 +1137,7 @@ class TestVariableNameCase:
         assert B["secret"] not in result.output
 
     def test_the_tui_shows_the_notice_once(self, caplog) -> None:
-        write_dotenv_lines(*(f"{k}={v}" for k, v in A.items()))
+        write_dotenv_lines(*lower(A))
         with (
             patch("cja_audit_log_monitor.tui.CJAAuditApp") as make_app,
             patch.object(cli, "exit_without_waiting_for_workers"),
