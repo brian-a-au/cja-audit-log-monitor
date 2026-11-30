@@ -185,9 +185,9 @@ class Source:
     used: bool = False
     skipped: str | None = None
     # For the environment and .env: the fields as only the upper case names give them,
-    # and the names in another case that would change them. Never shown as values.
+    # and the name that decides each field today. Never shown as values.
     upper_values: dict[str, Any] = field(default_factory=dict, repr=False)
-    case_names: dict[str, list[str]] = field(default_factory=dict)
+    case_names: dict[str, str] = field(default_factory=dict)
 
     @property
     def missing(self) -> list[str]:
@@ -240,8 +240,13 @@ class CredentialReport:
         return []
 
     def as_json(self, tool_version: str) -> dict[str, Any]:
-        """The config check document (``adobe-credentials/v1/config-check``)."""
+        """The config check document (``adobe-credentials/v1/config-check``).
+
+        A field that is not text, e.g. a number in a file, is an invalid setting. It shows
+        as null, because it could be a secret in the wrong field.
+        """
         winner = self.winner
+        found = {name: _text(value) for name, value in self.values.items()}
         problems = self.problems()
         return {
             "schema": f"{SPEC}/config-check",
@@ -252,14 +257,19 @@ class CredentialReport:
             "profile": winner.profile if winner else None,
             "sources": [source.as_json() for source in self.sources],
             "credential": {
-                "org_id": winner.values["org_id"] if winner else None,
-                "client_id": mask_client_id(winner.values["client_id"]) if winner else None,
+                "org_id": found["org_id"],
+                "client_id": mask_client_id(found["client_id"]) if found["client_id"] else None,
                 "secret_set": winner is not None,
-                "scopes": winner.values["scopes"] if winner else None,
+                "scopes": found["scopes"],
             },
             "problems": problems,
             "notices": self.notices,
         }
+
+
+def _text(value: Any) -> str | None:
+    """``value`` when it is text that is set, otherwise None."""
+    return value if isinstance(value, str) and value else None
 
 
 def _is_set(name: str, value: Any) -> bool:
@@ -354,7 +364,7 @@ def _read_dotenv() -> Source:
             path=path.absolute(),
             values=values,
             upper_values=_upper_case_values(raw),
-            case_names=_other_case_names(raw),
+            case_names=_deciding_names(raw),
         )
     return Source(kind="dotenv", name=".env file", path=path.absolute())
 
@@ -364,12 +374,17 @@ def _upper_case_values(names: Any) -> dict[str, Any]:
     return credential_values({name: names.get(name.upper()) for name in CREDENTIAL_FIELDS})
 
 
-def _other_case_names(names: Any) -> dict[str, list[str]]:
-    """For each credential field, the names that give it in a case other than upper case."""
-    found: dict[str, list[str]] = {}
+def _deciding_names(names: Any) -> dict[str, str]:
+    """For each credential field, the name that decides it when names are read in any case.
+
+    That is the last name in the order of ``names``, e.g. the last line of ``.env``. An
+    empty value counts, because it takes the field away. A name that a later name
+    replaces decides nothing, so it is not listed.
+    """
+    found: dict[str, str] = {}
     for key in names:
-        if key.lower() in CREDENTIAL_FIELDS and key != key.upper():
-            found.setdefault(key.lower(), []).append(key)
+        if key.lower() in CREDENTIAL_FIELDS:
+            found[key.lower()] = key
     return found
 
 
@@ -391,18 +406,19 @@ def _variable_name_case_notice(variables: list[Source]) -> dict[str, Any] | None
 
     ``variables`` is the environment and ``.env``, when no higher source holds a field.
     A later release reads only ``ORG_ID``, ``CLIENT_ID``, ``SECRET`` and ``SCOPES`` there.
-    This finds the source that wins today and the one that would win then. When they
-    differ, or give other values, the notice names each name that is not upper case in
-    the sources up to there. It never shows a value.
+    Today the first of them that holds a field decides the lookup, or, when neither
+    does, a lower source. A field there or above it that the upper case names alone
+    would set otherwise is decided by a name in another case. The notice names that
+    name. A source below the one that decides today is not used, so its names change
+    nothing. The notice never shows a value.
     """
-    last = len(variables) - 1
-    today = next((i for i, source in enumerate(variables) if source.values), last)
-    later = next((i for i, source in enumerate(variables) if source.upper_values), last)
-    names: list[str] = []
-    for source in variables[: max(today, later) + 1]:
-        for name in CREDENTIAL_FIELDS:
-            if source.values.get(name) != source.upper_values.get(name):
-                names += [f"'{key}' in {source.name}" for key in source.case_names.get(name, [])]
+    today = next((i for i, source in enumerate(variables) if source.values), len(variables))
+    names = [
+        f"'{source.case_names[name]}' in {source.name}"
+        for source in variables[: today + 1]
+        for name in CREDENTIAL_FIELDS
+        if source.values.get(name) != source.upper_values.get(name)
+    ]
     if not names:
         return None
     return {
@@ -452,7 +468,7 @@ def _find_sources(
         name="environment variables",
         values=_environment_values(),
         upper_values=_upper_case_values(os.environ),
-        case_names=_other_case_names(os.environ),
+        case_names=_deciding_names(os.environ),
     )
     variables = [environment, _read_dotenv()]
     notice = None if sources else _variable_name_case_notice(variables)

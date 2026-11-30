@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from cja_audit_log_monitor import __version__, cli
@@ -1201,3 +1202,93 @@ class TestConfigCheckWithAnInvalidSetting:
         assert result.exit_code == 1
         assert result.stdout == ""
         assert result.stderr.startswith("Configuration error: environment or .env:")
+
+
+class TestConfigCheckWithAFieldThatIsNotText:
+    """A credential field in a file that is not text, e.g. a number or a list."""
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [("client_id", 123456789), ("org_id", 123), ("scopes", ["openid", "AdobeID"])],
+    )
+    def test_json_is_valid_and_shows_no_value_that_is_not_text(
+        self, tmp_path, field: str, value
+    ) -> None:
+        path = tmp_path / "creds.yaml"
+        path.write_text(yaml.safe_dump({**A, field: value}))
+        path.chmod(0o600)
+        result = CliRunner().invoke(main, ["-c", str(path), "cli", "config", "-F", "json"])
+        assert result.exit_code == 1, result.output
+        document = json.loads(result.stdout)
+        assert_shape(document, "config-check-v1")
+        assert [p["code"] for p in document["problems"]] == ["invalid_setting"]
+        assert document["credential"][field] is None
+        assert str(value) not in result.stdout.replace(f'"{field}"', "")
+
+    def test_a_profile_gives_the_same_json(self) -> None:
+        write_profile("prod", {**A, "client_id": 123456789})
+        result = CliRunner().invoke(main, ["--profile", "prod", "cli", "config", "-F", "json"])
+        assert result.exit_code == 1
+        document = json.loads(result.stdout)
+        assert_shape(document, "config-check-v1")
+        assert document["credential"]["client_id"] is None
+
+    def test_text_still_prints_one_configuration_error_line(self, tmp_path) -> None:
+        path = tmp_path / "creds.yaml"
+        path.write_text(yaml.safe_dump({**A, "client_id": 123456789}))
+        path.chmod(0o600)
+        result = CliRunner().invoke(main, ["-c", str(path), "cli", "config"])
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert result.stderr.startswith("Configuration error: ")
+        assert "client_id" in result.stderr
+
+
+class TestTheNoticeNamesOnlyTheNamesThatChangeTheResult:
+    @pytest.mark.skipif("sys.platform == 'win32'", reason="Windows names have no case")
+    def test_a_partial_environment_names_only_its_own_name(self, monkeypatch, caplog) -> None:
+        """Today the partial environment stops the lookup, so .env is not used."""
+        monkeypatch.setenv("secret", A["secret"])
+        write_dotenv_lines(*lower(B))
+        with pytest.raises(CredentialError) as info:
+            load_config()
+        assert info.value.code == "partial_source"  # as today
+        lines = notice_lines(caplog)
+        assert len(lines) == 1
+        assert "'secret' in environment variables" in lines[0]
+        assert ".env" not in lines[0]
+
+    @pytest.mark.skipif("sys.platform == 'win32'", reason="Windows names have no case")
+    def test_an_empty_name_that_another_name_replaces_is_not_named(
+        self, monkeypatch, caplog
+    ) -> None:
+        set_env(monkeypatch, {k: v for k, v in A.items() if k != "secret"})
+        monkeypatch.setenv("Secret", "")
+        monkeypatch.setenv("secret", A["secret"])
+        settings = load_config()
+        assert credential(settings) == A  # as today
+        lines = notice_lines(caplog)
+        assert len(lines) == 1
+        assert "'secret'" in lines[0] and "'Secret'" not in lines[0]
+
+    def test_an_empty_line_in_dotenv_before_the_one_that_counts_is_not_named(self, caplog) -> None:
+        write_dotenv_lines(*upper(A)[:2], ("Secret", None), ("secret", B), upper(A)[3])
+        settings = load_config()
+        assert settings.secret.get_secret_value() == B["secret"]  # as today
+        lines = notice_lines(caplog)
+        assert len(lines) == 1
+        assert "'secret' in .env file" in lines[0] and "'Secret'" not in lines[0]
+
+    def test_an_empty_line_in_dotenv_that_takes_a_field_away_is_named(self, caplog) -> None:
+        write_dotenv_lines(*upper(A), ("secret", None))
+        with pytest.raises(CredentialError):
+            load_config()
+        lines = notice_lines(caplog)
+        assert len(lines) == 1 and "'secret' in .env file" in lines[0]
+
+    def test_an_empty_line_that_a_later_name_replaces_gives_no_notice(self, caplog) -> None:
+        """``secret=`` then ``Secret=``: no field either way, so the result is the same."""
+        write_dotenv_lines(*upper(A)[:2], ("secret", None), ("Secret", None), upper(A)[3])
+        with pytest.raises(CredentialError):
+            load_config()
+        assert notice_lines(caplog) == []
