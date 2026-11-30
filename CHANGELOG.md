@@ -4,6 +4,55 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-11-29
+
+This release has breaking changes in how the tool finds the credential and in what `cli config` and `cli verify` print. Each one starts with **Breaking.** under Changed. Read them before you upgrade.
+
+### Added
+
+- Profiles. `--profile NAME` uses the credential in `~/.cja/orgs/NAME/config.json`, a folder that the Customer Journey Analytics tools share. You can also name the profile in the `CJA_PROFILE` environment variable. The tool reads a profile and never writes one. A profile that does not exist is an error, and so is `--profile` together with `-c`. See [Profiles](docs/configuration.md#profiles).
+- `cli config` now shows where the credential comes from, whether the secret is set, and the scopes. It also lists each place that holds a credential and was not used. `cli config -F json` writes the same facts in the shape `adobe-credentials/v1/config-check`. The command makes no network call. When the tool finds no usable credential, `cli config -F json` still writes the JSON, lists the problem with its code, e.g. `partial_source` or `profile_not_found`, and exits 1. When a file that the tool reads for the credential cannot be used, the code is `file_unreadable` and the message names the file. This covers a `-c` or `CJA_CONFIG_PATH` file that does not exist. It also covers a config file that is a folder, cannot be read, is not valid YAML or JSON, or does not hold one mapping of settings, and a profile that cannot be read or is not valid JSON. Without `-F json`, `cli config` prints one line that starts with `Configuration error:` instead, and exits 1. Every other command and the TUI do the same.
+- `cli verify` now reports sign-in and the log fetch as two separate results. A failed result has a code and says what to do, e.g. `bad_secret`, `scopes_rejected` or `no_product_access`. Adobe's text in each message is cut to 200 characters after any secret is removed. See [Check the credential](docs/cli.md#check-the-credential).
+- At sign-in, `cli verify` names the HTTP status in its message, e.g. `HTTP 503: ...`, and then gives Adobe's text. A 429 or 5xx answer at sign-in has the code `sign_in_failed`, and its message says that the cause can be at Adobe, so wait a few minutes and try again. The code is `unreachable` when no answer comes, and when an answer with status 200 holds no token that the tool can read.
+- For the log fetch, `cli verify` gives the code `product_check_failed` when the audit log API answers but the answer does not show whether the credential has access. This is a 429 or 5xx answer that is still there after the retries, another 4xx answer, or an answer that the tool cannot read. When no answer comes, the code is `unreachable`. When the audit log API answers 401 and the tool then cannot get a new token, the log fetch fails with `product_check_failed`. It fails with `unreachable` instead when the sign-in service gave no answer, or an answer that did not come from Adobe. In both cases the message starts with `The tool could not sign in again to fetch the logs.`
+- The tool now warns when other users can read a profile, or a `.env` file that holds a credential field. It already gave this warning for the config file.
+- The docs now say that `-c` accepts a JSON file as well as a YAML file.
+- The tool now follows version 1 of the Adobe credentials standard, with Levels 1, 2 and 3. The shared test cases are in `tests/standard_cases/`, and the tool passes each case that applies to it. `known-differences.json` lists the cases that do not apply to this tool, and lists no case that it fails.
+
+### Fixed
+
+- The TUI could freeze for good when a background thread and the main thread logged a warning at the same moment. The background thread held the lock of the handler that shows warnings as toasts, and it waited for the main thread. The main thread waited for that lock. The background thread now passes the toast to the main thread and does not wait.
+- The TUI could freeze for good, now and then, when it showed a toast. Textual checks that a notification has not expired and then makes its toast. If the notification expired in between, Textual started the toast's timer with a time below zero, and that timer looped for ever. The TUI now raises a timer time of zero or below to 0.01 seconds, so the toast is removed at once. This also made a CI test stop and never finish.
+- A test that runs longer than 150 seconds now prints the stack of every thread, and after 180 seconds it fails. Each CI job also has a time limit. A test that hangs now names itself in the CI log.
+
+### Changed
+
+- **Breaking.** The tool now takes the four credential fields (`org_id`, `client_id`, `secret` and `scopes`) from one place and never mixes two places. Before, it took each field from the highest place that had it, e.g. three fields from the environment and the secret from the config file. To fix a setup that mixed places, put all four fields in one place. `cja-audit-log-monitor cli config` shows which place the tool uses.
+- **Breaking.** A place that holds some of the four credential fields and not all of them is now an error that names the missing fields. The tool does not go on to a lower place. To fix it, add the missing fields there, or remove the fields that are set there, e.g. `unset CLIENT_ID`.
+- **Breaking.** The tool no longer has built-in scopes. Before, a credential without scopes used `openid,AdobeID,read_organizations,additional_info.projectedProductContext`. A credential without scopes is now an error that names `scopes`. To fix it, copy the scopes from the credential page in the Developer Console into `SCOPES`, or into `scopes` in your profile or config file.
+- **Breaking.** A credential in the config file you give with `-c` now wins over the environment variables and `.env`. Before, the environment variables and `.env` won. Remove the credential fields from that file if you want the environment variables to be used. A `-c` file with no credential fields works as before. Every other setting still comes from the environment variables first, then `.env`, then the config file.
+- **Breaking.** A credential field with an empty value, e.g. `SECRET=`, now counts as not set. This is the same in the environment variables, `.env`, a profile and the config file. Before, an empty environment variable or `.env` line replaced the value from a lower place with nothing, and the tool then had no credential. Now the tool does not count the empty field, so it can use a credential from a lower place, or report the other fields in that place as a partial credential. If you set an empty value to turn a credential off, remove the credential from the lower place.
+- **Breaking.** Scopes that name no scope, e.g. `SCOPES=,`, now count as not set, as an empty value does. Before, the tool counted them as set and sent no scopes to Adobe.
+- **Breaking.** A config file path that you name with `-c` or with the `CJA_CONFIG_PATH` environment variable must now exist. A path that does not exist, or is a folder, is a `Configuration error:` that names the path, in the CLI and in the TUI. Before, the tool gave a warning for a missing `-c` file, said nothing for a missing `CJA_CONFIG_PATH` file, and went on with the other places. To fix it, correct the path, create the file with `cja-audit-log-monitor -c PATH cli init`, or remove `-c` or unset `CJA_CONFIG_PATH`. The default config file can still be absent.
+- **Breaking.** The tool now reads the `CJA_PROFILE` environment variable. When it is set, the credential comes from that profile, and the profile wins over the environment variables, `.env` and the default config file. Unset `CJA_PROFILE` if you set it for another tool and do not want it here.
+- **Breaking.** The TUI no longer opens when the config file cannot be read or holds an invalid setting, or when the credential lookup fails, e.g. when a profile does not exist. Before, it opened with the settings from the environment variables and `.env`, and showed a warning in the header. It now prints one line that starts with `Configuration error:` and names the file, as the CLI does. Fix the file and start the TUI again.
+- **Breaking.** `cli verify -F json` has a new shape, `adobe-credentials/v1/live-test`, which the Adobe tooling repos share. The keys `connected`, `authenticated` and `error` are gone. Read `ok`, `sign_in` and `product_access` in their place. `org_id`, `api_url` and `total_logs_available` are kept.
+- **Breaking.** `cli config` now exits with 1 when the tool found no credential, in the text format and in JSON. Before, it exited with 0. The exit code is now 0 only when the JSON document says `"ok": true`.
+- **Breaking.** A credential field in `.env` that refers to another variable, e.g. `SECRET=${MY_SECRET}`, is no longer filled in from that variable. The tool reads the text as written. To fix it, write the value itself in `.env`, or set `SECRET` in the environment.
+- **Breaking.** The environment variable with the upper case name, e.g. `SECRET`, now always wins over a variable with the same name in another case, e.g. `secret`. Before, the one that came later in the environment won, and an empty one could hide the other.
+- `cli verify` with no credential now prints `Configuration error: No credential was found.` on stderr and the ways to give one. Before, it printed `Authentication failed: OAuth not configured` on stdout. It still exits 1.
+- The client ID is now shown as its first 4 and last 4 characters, e.g. `aaaa****4444`, in `cli config` and in the TUI config view. Before, `cli config` showed the first 8 characters and the TUI showed the first 12. A client ID of 8 characters or fewer shows as `****`.
+- The "OAuth not configured" error now lists every way to give a credential.
+- An error from the audit log API now shows at most 200 characters of Adobe's text. Before, it showed 300. The tool removes the token and the secret first, and then cuts the text.
+- A config file that does not parse now gives `not valid YAML or JSON` in its `Configuration error:` line. Before, the line said `not valid YAML`, also for a JSON file given with `-c`.
+
+### Security
+
+- A sign-in error from Adobe that repeats the client secret no longer shows it. The tool already removed a `client_secret=` pair from the error text. It now also removes the secret itself wherever the answer holds it.
+- A sign-in error could still show the end of a client secret that holds `&` or a space. The tool now removes the whole secret first.
+- An error from Adobe that repeats the client ID now shows it masked, e.g. `aaaa****4444`. An error from the API that repeats the access token or the client secret no longer shows them.
+- A `${NAME}` in a credential field in `.env` is now read as written. Before, the tool replaced it with the value of the environment variable `NAME`, so a secret that holds `${` was changed, and a field could come from the environment when `.env` was the place in use.
+
 ## [0.1.5] - 2026-11-26
 
 ### Fixed
@@ -143,7 +192,8 @@ Configuration and security
 - Control characters in audit data, e.g. terminal escape sequences in a component name, are replaced before any output, so they never reach your terminal.
 - The tool refreshes its access token before it expires and retries when the API limits the request rate.
 
-[Unreleased]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.2...v0.1.3

@@ -196,10 +196,15 @@ class TokenManager:
         """Parse an OAuth error answer: a helpful message, the code, and Adobe's own text.
 
         The third value names the HTTP status, then gives Adobe's text when it has any.
+
+        The status decides first. For HTTP 429 or a 5xx status the code is
+        ``sign_in_failed`` and the message gives no hint about the credential, whatever the
+        body says, because the cause can be at Adobe.
         """
         secret = self.settings.secret.get_secret_value()
         client_id = self.settings.client_id
         status = e.response.status_code
+        busy = status == 429 or status >= 500
 
         def with_status(adobe_text: str) -> str:
             return f"HTTP {status}: {adobe_text}" if adobe_text else f"HTTP {status}"
@@ -209,7 +214,7 @@ class TokenManager:
             raw_code = str(error_data.get("error", ""))
             raw_desc = str(error_data.get("error_description", ""))
             # The code is found from Adobe's own text, before any of it is removed.
-            code = sign_in_code(raw_code, raw_desc)
+            code = "sign_in_failed" if busy else sign_in_code(raw_code, raw_desc)
             error_code = _redact(raw_code, secret, client_id)[:100]
             error_desc = _redact(raw_desc, secret, client_id)
         except Exception:
@@ -226,7 +231,9 @@ class TokenManager:
                 text = f"OAuth authentication failed: {status} - {body}"
             return text, "sign_in_failed", with_status(body)
 
-        if raw_code == "invalid_client":
+        if busy:
+            text = f"OAuth error ({status}): {error_code} - {error_desc}"
+        elif raw_code == "invalid_client":
             text = (
                 f"invalid_client: {error_desc}\n"
                 "Check that CLIENT_ID and SECRET are correct and not expired. "

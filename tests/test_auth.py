@@ -9,7 +9,7 @@ import pytest
 from pydantic import SecretStr
 from pytest_httpx import HTTPXMock
 
-from cja_audit_log_monitor.auth import AuthenticationError, TokenManager
+from cja_audit_log_monitor.auth import ADOBE_BUSY, AuthenticationError, TokenManager
 from cja_audit_log_monitor.config import CJASettings
 
 pytestmark = pytest.mark.httpx_mock(can_send_already_matched_responses=True)
@@ -291,6 +291,29 @@ class TestTransientFailures:
         with pytest.raises(AuthenticationError) as info:
             TokenManager(sample_settings).get_token()
         assert info.value.transient is True
+
+    @pytest.mark.parametrize("status", [429, 500, 503])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"error": "invalid_client", "error_description": "invalid client_secret"},
+            {"error": "invalid_client", "error_description": "unknown client"},
+            {"error": "invalid_scope", "error_description": "scope not allowed"},
+        ],
+    )
+    def test_the_status_decides_before_the_body(
+        self, sample_settings: CJASettings, httpx_mock: HTTPXMock, status: int, body
+    ) -> None:
+        """A 429 or 5xx is sign_in_failed even when the body names a credential error."""
+        httpx_mock.add_response(url=self.IMS, status_code=status, json=body)
+        with pytest.raises(AuthenticationError) as info:
+            TokenManager(sample_settings).get_token()
+        assert info.value.code == "sign_in_failed"
+        assert info.value.transient is True
+        assert info.value.detail == f"HTTP {status}: {body['error_description']} {ADOBE_BUSY}"
+        assert str(info.value) == (
+            f"OAuth error ({status}): {body['error']} - {body['error_description']} {ADOBE_BUSY}"
+        )
 
     def test_network_error_is_transient(
         self, sample_settings: CJASettings, httpx_mock: HTTPXMock
