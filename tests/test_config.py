@@ -1,6 +1,7 @@
 """Tests for configuration module."""
 
 import logging
+import os
 import re
 import stat
 import sys
@@ -214,6 +215,37 @@ class TestPrivateConfigFiles:
         path = create_default_config(folder / "config.yaml")
         assert stat.S_IMODE(folder.stat().st_mode) == 0o700
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    def test_init_makes_every_folder_it_creates_private(self, tmp_path: Path) -> None:
+        """Under any umask, each new folder is 0700, and a folder that was there is kept."""
+        from click.testing import CliRunner
+
+        from cja_audit_log_monitor.cli import main
+
+        tmp_path.chmod(0o755)
+        path = tmp_path / "a" / "b" / "c" / "config.yaml"
+        old_umask = os.umask(0o002)
+        try:
+            result = CliRunner().invoke(main, ["-c", str(path), "cli", "init"])
+        finally:
+            os.umask(old_umask)
+        assert result.exit_code == 0, result.output
+        for folder in (path.parent, path.parent.parent, path.parent.parent.parent):
+            assert stat.S_IMODE(folder.stat().st_mode) == 0o700, folder
+        assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o755
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    def test_init_does_not_change_a_folder_named_with_dot_dot(self, tmp_path: Path) -> None:
+        """``existing/new/../c`` passes through ``existing``, which keeps its mode."""
+        existing = tmp_path / "existing"
+        existing.mkdir()
+        existing.chmod(0o755)
+        path = existing / "new" / ".." / "c" / "config.yaml"
+        create_default_config(path)
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o755
+        assert stat.S_IMODE((existing / "c").stat().st_mode) == 0o700
+        assert stat.S_IMODE((existing / "new").stat().st_mode) == 0o700
+        assert (existing / "c" / "config.yaml").is_file()
 
     def test_overwrite_keeps_file_private(self, tmp_path: Path) -> None:
         path = tmp_path / "config.yaml"
@@ -701,3 +733,10 @@ class TestUnusableDotEnv:
         assert result.exit_code == 1
         assert "Configuration error: .env is not UTF-8 text" in result.output
         assert "Unexpected error" not in result.output
+
+
+def test_init_stops_at_a_root_that_does_not_exist(tmp_path, monkeypatch) -> None:
+    """A drive that is not there, e.g. on Windows, is an error and not an endless loop."""
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    with pytest.raises(OSError):
+        create_default_config(tmp_path / "missing" / "config.yaml")

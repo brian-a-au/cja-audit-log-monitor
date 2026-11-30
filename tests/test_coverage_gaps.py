@@ -500,6 +500,16 @@ class TestLogToasts:
         handler.emit(record)
         assert handler._pending == []
 
+    def test_the_same_text_twice_in_a_row_shows_one_toast(self):
+        """Other warnings, e.g. a failed delivery, can repeat. One toast in 10 seconds."""
+        from cja_audit_log_monitor.tui.log_toasts import ToastLogHandler
+
+        app = MagicMock()
+        handler = ToastLogHandler(app)
+        handler._show("delivery failed", "warning")
+        handler._show("delivery failed", "warning")
+        app.notify.assert_called_once()
+
     def test_collect_keeps_the_warnings_logged_inside_it(self):
         from cja_audit_log_monitor.tui import log_toasts
 

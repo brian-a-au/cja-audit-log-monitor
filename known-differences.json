@@ -14,5 +14,15 @@
       "reason": "Only the part about writing a profile. The tool reads profiles and never writes one, so cases perm-001, perm-002 and perm-003 are skipped. The config file that cli init writes has mode 0600, and a folder it creates has mode 0700."
     }
   ],
-  "differences": []
+  "differences": [
+    {
+      "rule": "L2.2",
+      "summary": "In the environment and in .env, the tool also reads the four credential variable names in another case, e.g. secret. In the environment the upper case name wins. In .env a later line wins, whatever the case of its name. When a name that is not upper case gives or replaces a credential field, the tool prints the notice variable_name_case. A later release reads only ORG_ID, CLIENT_ID, SECRET and SCOPES.",
+      "planned": "0.2.0"
+    },
+    {
+      "rule": "L2.5",
+      "summary": "With no credential, cli verify -F json writes no JSON. It prints a Configuration error line on stderr and exits 1. The live test shape needs source.kind, so it cannot describe a run with no credential. Version 1 of the standard keeps this as a known fault."
+    }
+  ]
 }

@@ -88,7 +88,7 @@ GitHub runs every stage on every pull request and every push to `main`, and you 
 2. Merge that change to `main`.
 3. Push a tag that matches the version, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
 
-The tag starts `.github/workflows/release.yml`. It runs CI, checks that the tag matches the version, builds the package, and waits for the maintainer to approve the `pypi` environment. It then publishes to PyPI through trusted publishing, with no stored token, and creates the GitHub release.
+The tag starts `.github/workflows/release.yml`. It runs CI, checks that the tag matches the version, builds the package, and waits for the maintainer to approve the `pypi` environment. It then publishes to PyPI through trusted publishing, with no stored token, and creates the GitHub release. The release holds the wheel, the sdist and a `SHA256SUMS` file with their checksums.
 
 ## Project layout
 

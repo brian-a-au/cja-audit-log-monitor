@@ -314,3 +314,13 @@ BAD_CONFIGS = {
 def bad_config(request, tmp_path, monkeypatch):
     """A config path (plus env) with one kind of mistake; each holds SECRET_MARK."""
     return BAD_CONFIGS[request.param](tmp_path, monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_run():
+    """Each test is a new run, so a warning or notice that shows once per run shows again."""
+    from cja_audit_log_monitor.credentials import forget_shown
+
+    forget_shown()
+    yield
+    forget_shown()

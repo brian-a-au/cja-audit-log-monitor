@@ -54,13 +54,20 @@ class ConfigError(Exception):
     """The config file could not be read or holds invalid settings.
 
     ``str(error)`` is the full message; ``summary`` is a one-line version for
-    tight spaces such as the TUI header.
+    tight spaces such as the TUI header. ``code`` names the problem in the config check.
+    ``invalid_setting`` and ``dotenv_unreadable`` are codes of this tool, which the
+    standard does not list. ``report`` is the lookup so far, when there is one.
     """
 
-    def __init__(self, message: str, summary: str | None = None) -> None:
+    def __init__(
+        self, message: str, summary: str | None = None, code: str = "invalid_setting"
+    ) -> None:
         super().__init__(message)
         first_line = (message.strip().splitlines() or [""])[0]
         self.summary = summary or first_line
+        self.code = code
+        self.missing: list[str] = []
+        self.report: CredentialReport | None = None
 
 
 class CredentialError(ConfigError):
@@ -73,10 +80,8 @@ class CredentialError(ConfigError):
         missing: list[str] | None = None,
         summary: str | None = None,
     ) -> None:
-        super().__init__(message, summary)
-        self.code = code
+        super().__init__(message, summary, code)
         self.missing = missing or []
-        self.report: CredentialReport | None = None
 
 
 def file_unreadable(path: Path, problem: str) -> CredentialError:
@@ -87,6 +92,26 @@ def file_unreadable(path: Path, problem: str) -> CredentialError:
     return CredentialError(
         "file_unreadable", f"{path}: {problem}", summary=f"{path.name}: {problem}"
     )
+
+
+# Each warning and notice shows once per run. ``main`` starts a run with ``forget_shown``.
+_shown: set[str] = set()
+
+
+def forget_shown() -> None:
+    """Start a new run, so each warning and notice can show once again."""
+    _shown.clear()
+
+
+def _warn_once(key: str, message: str, *args: Any) -> None:
+    """Log a warning, unless this run already logged the one with this ``key``.
+
+    The TUI reads the files again on a reload, and this keeps the line from coming back.
+    """
+    if key in _shown:
+        return
+    _shown.add(key)
+    logger.warning(message, *args)
 
 
 def mask_client_id(client_id: str) -> str:
@@ -137,8 +162,12 @@ def warn_if_not_private(path: Path) -> None:
     mode = stat.S_IMODE(status.st_mode)
     if mode & (stat.S_IRWXG | stat.S_IRWXO):
         where = display_path(path)  # ~ works in the shell command too
-        logger.warning(
-            "%s is readable by other users (mode %o); run: chmod 600 %s", where, mode, where
+        _warn_once(
+            f"readable:{path.resolve()}",
+            "%s is readable by other users (mode %o); run: chmod 600 %s",
+            where,
+            mode,
+            where,
         )
 
 
@@ -155,6 +184,10 @@ class Source:
     sandbox: bool = False
     used: bool = False
     skipped: str | None = None
+    # For the environment and .env: the fields as only the upper case names give them,
+    # and the name that decides each field today. Never shown as values.
+    upper_values: dict[str, Any] = field(default_factory=dict, repr=False)
+    case_names: dict[str, str] = field(default_factory=dict)
 
     @property
     def missing(self) -> list[str]:
@@ -181,7 +214,8 @@ class CredentialReport:
     """Where the tool looked for the credential and what it found."""
 
     sources: list[Source] = field(default_factory=list)
-    error: CredentialError | None = None
+    error: ConfigError | None = None
+    notices: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def winner(self) -> Source | None:
@@ -206,8 +240,13 @@ class CredentialReport:
         return []
 
     def as_json(self, tool_version: str) -> dict[str, Any]:
-        """The config check document (``adobe-credentials/v1/config-check``)."""
+        """The config check document (``adobe-credentials/v1/config-check``).
+
+        A field that is not text, e.g. a number in a file, is an invalid setting. It shows
+        as null, because it could be a secret in the wrong field.
+        """
         winner = self.winner
+        found = {name: _text(value) for name, value in self.values.items()}
         problems = self.problems()
         return {
             "schema": f"{SPEC}/config-check",
@@ -218,14 +257,19 @@ class CredentialReport:
             "profile": winner.profile if winner else None,
             "sources": [source.as_json() for source in self.sources],
             "credential": {
-                "org_id": winner.values["org_id"] if winner else None,
-                "client_id": mask_client_id(winner.values["client_id"]) if winner else None,
+                "org_id": found["org_id"],
+                "client_id": mask_client_id(found["client_id"]) if found["client_id"] else None,
                 "secret_set": winner is not None,
-                "scopes": winner.values["scopes"] if winner else None,
+                "scopes": found["scopes"],
             },
             "problems": problems,
-            "notices": [],
+            "notices": self.notices,
         }
+
+
+def _text(value: Any) -> str | None:
+    """``value`` when it is text that is set, otherwise None."""
+    return value if isinstance(value, str) and value else None
 
 
 def _is_set(name: str, value: Any) -> bool:
@@ -303,16 +347,45 @@ def _read_dotenv() -> Source:
             # Each value is read as written: a ``${NAME}`` in it is not replaced, so no
             # field comes from the environment or from another line.
             raw = dotenv_values(path, encoding="utf-8", interpolate=False)
+            # A later line wins, whatever the case of its name. A later release reads
+            # only the upper case names; the notice below says when that would differ.
             values = credential_values({key.lower(): value for key, value in raw.items()})
             if values:
                 warn_if_not_private(path)
         except UnicodeDecodeError:
             text = ".env is not UTF-8 text"
-            raise ConfigError(text, text) from None
+            raise ConfigError(text, text, code="dotenv_unreadable") from None
         except OSError as e:
             text = f".env cannot be read ({e.strerror or type(e).__name__})"
-            raise ConfigError(text, text) from None
-    return Source(kind="dotenv", name=".env file", path=path.absolute(), values=values)
+            raise ConfigError(text, text, code="dotenv_unreadable") from None
+        return Source(
+            kind="dotenv",
+            name=".env file",
+            path=path.absolute(),
+            values=values,
+            upper_values=_upper_case_values(raw),
+            case_names=_deciding_names(raw),
+        )
+    return Source(kind="dotenv", name=".env file", path=path.absolute())
+
+
+def _upper_case_values(names: Any) -> dict[str, Any]:
+    """The credential fields that the upper case names alone give, e.g. ``SECRET``."""
+    return credential_values({name: names.get(name.upper()) for name in CREDENTIAL_FIELDS})
+
+
+def _deciding_names(names: Any) -> dict[str, str]:
+    """For each credential field, the name that decides it when names are read in any case.
+
+    That is the last name in the order of ``names``, e.g. the last line of ``.env``. An
+    empty value counts, because it takes the field away. A name that a later name
+    replaces decides nothing, so it is not listed.
+    """
+    found: dict[str, str] = {}
+    for key in names:
+        if key.lower() in CREDENTIAL_FIELDS:
+            found[key.lower()] = key
+    return found
 
 
 def _environment_values() -> dict[str, Any]:
@@ -322,14 +395,47 @@ def _environment_values() -> dict[str, Any]:
     the upper case name is not set, so a variable named ``secret`` cannot replace it.
     """
     values = credential_values({key.lower(): value for key, value in os.environ.items()})
-    exact = {name: os.environ.get(name.upper()) for name in CREDENTIAL_FIELDS}
-    return credential_values({**values, **credential_values(exact)})
+    return credential_values({**values, **_upper_case_values(os.environ)})
+
+
+VARIABLE_NAME_CASE = "variable_name_case"
+
+
+def _variable_name_case_notice(variables: list[Source]) -> dict[str, Any] | None:
+    """The notice when a name that is not upper case changes the result of the lookup.
+
+    ``variables`` is the environment and ``.env``, when no higher source holds a field.
+    A later release reads only ``ORG_ID``, ``CLIENT_ID``, ``SECRET`` and ``SCOPES`` there.
+    Today the first of them that holds a field decides the lookup, or, when neither
+    does, a lower source. A field there or above it that the upper case names alone
+    would set otherwise is decided by a name in another case. The notice names that
+    name. A source below the one that decides today is not used, so its names change
+    nothing. The notice never shows a value.
+    """
+    today = next((i for i, source in enumerate(variables) if source.values), len(variables))
+    names = [
+        f"'{source.case_names[name]}' in {source.name}"
+        for source in variables[: today + 1]
+        for name in CREDENTIAL_FIELDS
+        if source.values.get(name) != source.upper_values.get(name)
+    ]
+    if not names:
+        return None
+    return {
+        "code": VARIABLE_NAME_CASE,
+        "message": (
+            "These variable names are not in upper case and set a credential field: "
+            f"{', '.join(names)}. A later release reads only the names ORG_ID, CLIENT_ID, "
+            "SECRET and SCOPES, so it will find another credential or none. Write these "
+            "names in upper case."
+        ),
+    }
 
 
 def _find_sources(
     profile: str | None, config_data: dict[str, Any], config_path: Path, config_is_flag: bool
-) -> list[Source]:
-    """Every source that holds a credential field, highest first."""
+) -> tuple[list[Source], dict[str, Any] | None]:
+    """Every source that holds a credential field, highest first, and the case notice."""
     config_file = Source(
         kind="flag_config" if config_is_flag else "default_config",
         name=f"config file {display_path(config_path)}",
@@ -361,11 +467,13 @@ def _find_sources(
         kind="environment",
         name="environment variables",
         values=_environment_values(),
+        upper_values=_upper_case_values(os.environ),
+        case_names=_deciding_names(os.environ),
     )
-    lower = [environment, _read_dotenv()]
-    if not config_is_flag:
-        lower.append(config_file)
-    return sources + [source for source in lower if source.values]
+    variables = [environment, _read_dotenv()]
+    notice = None if sources else _variable_name_case_notice(variables)
+    lower = variables if config_is_flag else [*variables, config_file]
+    return sources + [source for source in lower if source.values], notice
 
 
 def resolve_credential(
@@ -387,7 +495,10 @@ def resolve_credential(
                 "profile_and_config_both_given",
                 "--profile and --config were both given. Use one of them.",
             )
-        report.sources = _find_sources(profile, config_data, config_path, config_is_flag)
+        report.sources, notice = _find_sources(profile, config_data, config_path, config_is_flag)
+        if notice is not None:
+            report.notices.append(notice)
+            _warn_once(f"notice:{notice['message']}", "Notice [%s]: %s", *notice.values())
         if report.sources:
             first = report.sources[0]
             for source in report.sources[1:]:
