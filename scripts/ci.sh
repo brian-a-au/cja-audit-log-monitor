@@ -64,9 +64,12 @@ newest() {  # the newest dependency versions
     .ci/newest/bin/pytest $(pytest_opts newest)
 }
 
-build() {  # sdist and wheel, then install the wheel and run it
+build() {  # the version files, sdist and wheel, their README links, then install the wheel and run it
     rm -rf .ci/dist .ci/smoke
+    uv run --no-project python scripts/check_version_sync.py
     uv build --quiet --out-dir .ci/dist
+    UV_PROJECT_ENVIRONMENT=.ci/venv-build uv run --quiet --locked --extra dev \
+        python scripts/check_pypi_readme_links.py .ci/dist/*.whl .ci/dist/*.tar.gz
     uv venv --quiet .ci/smoke
     uv pip install --quiet --python .ci/smoke .ci/dist/*.whl
     .ci/smoke/bin/cja-audit-log-monitor --help > /dev/null
