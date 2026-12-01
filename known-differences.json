@@ -1,7 +1,7 @@
 {
   "spec": "adobe-credentials/v1",
   "tool": "cja-audit-log-monitor",
-  "tool_version": "0.1.6",
+  "tool_version": "0.1.7",
   "not_applicable": [
     {
       "rule": "L1.1",
@@ -17,7 +17,7 @@
   "differences": [
     {
       "rule": "L2.2",
-      "summary": "In the environment and in .env, the tool also reads the four credential variable names in another case, e.g. secret. In the environment the upper case name wins. In .env a later line wins, whatever the case of its name. When a name that is not upper case gives or replaces a credential field, the tool prints the notice variable_name_case. A later release reads only ORG_ID, CLIENT_ID, SECRET and SCOPES.",
+      "summary": "In the environment and in .env, the tool also reads the four credential variable names in another case, e.g. secret. In the environment the upper case name wins. In .env the tool treats names that differ only in case as one name, and a name in another case can replace the upper case one. When a name that is not upper case gives or replaces a credential field, the tool prints the notice variable_name_case. A later release reads only ORG_ID, CLIENT_ID, SECRET and SCOPES.",
       "planned": "0.2.0"
     },
     {

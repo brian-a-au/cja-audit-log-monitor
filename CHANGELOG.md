@@ -4,6 +4,29 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-11-30
+
+This release changes no lookup result and no exit code. The tool uses the same credential as 0.1.6.
+
+### Added
+
+- The GitHub release now holds a `SHA256SUMS` file with the checksums of the wheel and the sdist, as the other Adobe tooling releases do.
+
+### Fixed
+
+- In the TUI, the warning that other users can read a credential file came back each time the settings were loaded again. It now shows once per run, in the TUI and in every CLI command.
+- `cli init` made only the last folder of the config file path private. A folder above it that `cli init` created had the default mode. Now each folder that `cli init` creates has mode 0700, whatever the umask. A folder that already exists keeps its mode, also when the path passes through it with `..`.
+- `cli config -F json` wrote no JSON when a setting had a value that the tool cannot use, e.g. `MONITOR_INTERVAL=abc`, or when `.env` could not be read. It now writes the config check document with one problem, with the code `invalid_setting` or `dotenv_unreadable`. These codes belong to this tool and are not in the standard. The message names the setting and never its value. A credential field that is not text, e.g. `client_id: 123456789` in a config file, is such an invalid setting, and it shows as null in `credential`. The exit code is still 1.
+
+### Changed
+
+- The copy of the Adobe credentials standard in `tests/standard_cases/` now comes from a newer commit. Its codes file lists four new notice codes, among them `variable_name_case`, which this tool prints. Nothing that the tool does or prints changes.
+
+### Deprecated
+
+- The credential variable names in another case than upper case, e.g. `secret`, are deprecated. A later release, planned as 0.2.0, will read only `ORG_ID`, `CLIENT_ID`, `SECRET` and `SCOPES` in the environment and in `.env`. This release still reads the other names and uses the same credential as 0.1.6. When a name that is not in upper case gives a credential field or replaces one, so that the later release would find another credential or none, each command that looks up the credential prints a notice with the code `variable_name_case` once per run on stderr. The notice names those names and never a value. `cli config -F json` lists it under `notices`, and the TUI shows it as a toast. To prepare, write the four names in upper case.
+- A correction to the 0.1.6 entry that says the upper case name always wins. That holds for the environment variables only. In `.env`, the tool treats names that differ only in case as one name, and a name in another case can replace the upper case one, e.g. a `secret` line after a `SECRET` line replaces its value. The later release will read only the upper case names there too.
+
 ## [0.1.6] - 2026-11-29
 
 This release has breaking changes in how the tool finds the credential and in what `cli config` and `cli verify` print. Each one starts with **Breaking.** under Changed. Read them before you upgrade.
@@ -192,7 +215,8 @@ Configuration and security
 - Control characters in audit data, e.g. terminal escape sequences in a component name, are replaced before any output, so they never reach your terminal.
 - The tool refreshes its access token before it expires and retries when the API limits the request rate.
 
-[Unreleased]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.3...v0.1.4

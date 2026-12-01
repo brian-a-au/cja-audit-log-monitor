@@ -57,7 +57,7 @@ If you work from a clone of the repository, copy `.env.example` to `.env` and fi
 
 The variable names have no prefix. Write them in upper case. `ORG_ID` must end with `@AdobeOrg`.
 
-Today the tool also reads the four names in another case, e.g. `secret`. In the environment, the upper case name wins. In `.env`, a later line wins, whatever the case of its name, so a `secret` line after a `SECRET` line replaces its value. A later release will read only the upper case names. When a name in another case gives a credential field or replaces one, the tool prints a notice with the code `variable_name_case` that names it.
+Today the tool also reads the four names in another case, e.g. `secret`. In the environment, the upper case name wins. In `.env`, the tool treats names that differ only in case as one name, and a name in another case can replace the upper case one, e.g. a `secret` line after a `SECRET` line replaces its value. A later release will read only the upper case names. When a name in another case gives a credential field or replaces one, the tool prints a notice with the code `variable_name_case` that names it.
 
 The tool reads `.env` only from the folder you run it in. It does not look in parent folders, and it does not copy the values into the environment. It reads each of the four credential values as written, so a reference to another variable, e.g. `${MY_SECRET}`, is not filled in.
 
