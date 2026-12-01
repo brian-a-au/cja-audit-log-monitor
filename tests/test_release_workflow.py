@@ -1,9 +1,12 @@
 """The release model: a signed v<version> tag publishes, and the workflow holds the gates.
 
-No person approves anything after the tag push. These tests read release.yml and the
-release docs, so a gate that is taken out of the path to the upload fails here.
+No person approves anything after the tag push. These tests read the parsed release.yml
+and the release docs, so a gate that is taken out of the path to the upload fails here.
+A gate also fails when its step is gone, its command is only in a comment, or it has an
+``if`` or ``continue-on-error`` that lets the upload go on without it.
 """
 
+import copy
 import re
 from pathlib import Path
 from typing import Any
@@ -16,15 +19,46 @@ RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 DEVELOPMENT = ROOT / "docs" / "development.md"
 
-# Each gate before the upload: the job that holds it, and a text that its step runs.
+# Each gate before the upload: the job and the step that hold it, and a command that the
+# step runs on a line that is not a comment.
 GATES = {
-    "the tag is v plus the version": ("build", 'if [ "v$version" != "$GITHUB_REF_NAME" ]'),
-    "the tagged commit is on main": ("build", 'git merge-base --is-ancestor "$GITHUB_SHA"'),
-    "the changelog has a section": ("build", "CHANGELOG.md"),
-    "CI ran and was not skipped": ("build", "The repository is private"),
-    "the package builds once": ("build", "uv build"),
-    "the installed wheel works": ("build", "--help"),
+    "CI ran and was not skipped": ("build", "Check that CI ran", "exit 1"),
+    "the tag is v plus the version": (
+        "build",
+        "Check tag matches package version",
+        'if [ "v$version" != "$GITHUB_REF_NAME" ]; then',
+    ),
+    "the tag is signed and annotated": (
+        "build",
+        "Check the release tag is signed and annotated",
+        'if [ "$(jq -r .verification.verified answer.json)" != "true" ]; then',
+    ),
+    "the tagged commit is on main": (
+        "build",
+        "Check the tagged commit is on main",
+        'if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then',
+    ),
+    "the changelog has a section": (
+        "build",
+        "Check the changelog has a section for the version",
+        'if ! grep -q "^## \\[$VERSION\\] - " CHANGELOG.md; then',
+    ),
+    "the package builds once": ("build", "Build", "uv build"),
+    "the installed wheel works": (
+        "build",
+        "Smoke test the installed wheel",
+        '"$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --help',
+    ),
 }
+# The only gate with an ``if``: it runs, and fails, when the CI jobs were skipped.
+ALLOWED_IF = {"Check that CI ran": "github.event.repository.private"}
+# The signed tag gate checks each of these on a line that is not a comment.
+SIGNED_TAG_CHECKS = [
+    'if [ "$type" != "tag" ]; then',
+    'if [ "$(jq -r .tag answer.json)" != "$GITHUB_REF_NAME" ]; then',
+    'if [ "$(jq -r .object.sha answer.json)" != "$GITHUB_SHA" ]; then',
+    'if [ "$(jq -r .verification.verified answer.json)" != "true" ]; then',
+]
 # Each check after the upload, in the verify job.
 AFTER_UPLOAD = [
     "https://pypi.org/pypi/$project/$version/json",
@@ -64,6 +98,37 @@ def _runs(job: dict[str, Any]) -> str:
     return "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
 
 
+def _commands(step: dict[str, Any]) -> list[str]:
+    """The lines of a step's script that are not comments."""
+    lines = [line.strip() for line in str(step.get("run", "")).splitlines()]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def gate_problems(workflow: dict[str, Any]) -> list[str]:
+    """Each way in which a gate does not stop the upload. Empty when every gate holds."""
+    jobs = workflow["jobs"]
+    problems = []
+    before_upload = _all_needs(jobs, "publish")
+    for gate, (job_name, step_name, command) in GATES.items():
+        job = jobs.get(job_name, {})
+        if job_name not in before_upload:
+            problems.append(f"{gate}: the upload does not wait for {job_name}")
+        if "continue-on-error" in job:
+            problems.append(f"{gate}: {job_name} has continue-on-error")
+        steps = [step for step in job.get("steps", []) if step.get("name") == step_name]
+        if len(steps) != 1:
+            problems.append(f"{gate}: no single step named {step_name!r}")
+            continue
+        step = steps[0]
+        if "continue-on-error" in step:
+            problems.append(f"{gate}: the step has continue-on-error")
+        if step.get("if") != ALLOWED_IF.get(step_name):
+            problems.append(f"{gate}: the step has the condition {step.get('if')!r}")
+        if command not in _commands(step):
+            problems.append(f"{gate}: the step does not run {command!r}")
+    return problems
+
+
 @pytest.fixture(scope="module")
 def release() -> dict[str, Any]:
     return _load(RELEASE)
@@ -95,11 +160,73 @@ def test_no_job_on_the_path_to_the_upload_runs_after_a_failure(release) -> None:
         assert "if" not in jobs[name], name
 
 
-@pytest.mark.parametrize("gate", GATES)
-def test_each_gate_is_in_a_job_that_the_upload_waits_for(release, gate: str) -> None:
-    job, text = GATES[gate]
-    assert job in _all_needs(release["jobs"], "publish")
-    assert text in _runs(release["jobs"][job])
+def test_every_gate_stops_the_upload(release) -> None:
+    assert gate_problems(release) == []
+
+
+def test_the_signed_tag_gate_checks_the_ref_the_target_the_name_and_the_signature(
+    release,
+) -> None:
+    steps = release["jobs"]["build"]["steps"]
+    step = next(
+        s for s in steps if s.get("name") == "Check the release tag is signed and annotated"
+    )
+    commands = _commands(step)
+    for check in SIGNED_TAG_CHECKS:
+        assert check in commands, check
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    names = [s.get("name") for s in steps]
+    assert names.index("Check the release tag is signed and annotated") < names.index("Build")
+
+
+def _signed_tag_step(workflow: dict[str, Any]) -> dict[str, Any]:
+    steps = workflow["jobs"]["build"]["steps"]
+    return next(
+        s for s in steps if s.get("name") == "Check the release tag is signed and annotated"
+    )
+
+
+def _comment_out(workflow: dict[str, Any]) -> None:
+    step = _signed_tag_step(workflow)
+    step["run"] = "\n".join(f"# {line}" for line in step["run"].splitlines())
+
+
+def _never_run(workflow: dict[str, Any]) -> None:
+    _signed_tag_step(workflow)["if"] = False
+
+
+def _go_on_after_failure(workflow: dict[str, Any]) -> None:
+    _signed_tag_step(workflow)["continue-on-error"] = True
+
+
+def _job_goes_on_after_failure(workflow: dict[str, Any]) -> None:
+    workflow["jobs"]["build"]["continue-on-error"] = True
+
+
+def _remove_step(workflow: dict[str, Any]) -> None:
+    steps = workflow["jobs"]["build"]["steps"]
+    steps.remove(_signed_tag_step(workflow))
+
+
+def _upload_skips_build(workflow: dict[str, Any]) -> None:
+    workflow["jobs"]["publish"]["needs"] = ["ci"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _comment_out,
+        _never_run,
+        _go_on_after_failure,
+        _job_goes_on_after_failure,
+        _remove_step,
+        _upload_skips_build,
+    ],
+)
+def test_a_signed_tag_gate_that_no_longer_stops_the_upload_is_found(release, change) -> None:
+    workflow = copy.deepcopy(release)
+    change(workflow)
+    assert any(problem.startswith("the tag is signed") for problem in gate_problems(workflow))
 
 
 def test_the_built_files_are_the_uploaded_files(release) -> None:
