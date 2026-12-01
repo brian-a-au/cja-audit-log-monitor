@@ -89,7 +89,11 @@ GitHub runs every stage on every pull request and every push to `main`, and you 
 3. The owner gives the go for the exact merge commit.
 4. Make a signed, annotated tag that matches the version on that merge commit, and push it, e.g. `git tag -s v0.2.0 <merge commit> -m "Release v0.2.0" && git push origin v0.2.0`.
 
-The tag push is the release decision. It publishes to PyPI with no further approval, so push the tag only after the go. A tag of the form `v*.*.*` starts `.github/workflows/release.yml`, which does these things in order:
+The tag push is the release decision. It publishes to PyPI with no further approval, so push the tag only after the go.
+
+The owner pushes the tag. An agent may carry out these release steps, the tag push included, only when the owner asks for that version in the same session. An unattended run, such as a scheduled job, never publishes.
+
+Two tag rulesets of the repository guard the tags. "Protect release tags" forbids deleting, force pushing and updating a `v*` tag, and has no bypass. "Restrict release tag creation to owner" lets only the owner's account create a `v*` tag. A tag of the form `v*.*.*` starts `.github/workflows/release.yml`, which does these things in order:
 
 - It runs the CI jobs of `ci.yml` on the tagged commit: ruff and the tests on each Python version, the lowest and the newest dependencies, and a build. It stops when the repository is private, because `ci.yml` then skips its jobs.
 - It checks that the tag is `v` plus the version in `pyproject.toml`, and that the tag is a signed, annotated tag on the tagged commit whose signature GitHub has verified. A lightweight tag or an unsigned tag stops the release.

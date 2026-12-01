@@ -774,3 +774,7 @@ def test_the_release_docs_say_that_the_tag_publishes() -> None:
     assert not re.search(r"\bapprove\b|\bwaits\b", section, re.I)
     assert "no further approval" in section
     assert "git tag -s v" in section
+    assert "The owner pushes the tag." in section
+    assert "An unattended run, such as a scheduled job, never publishes." in section
+    assert '"Protect release tags"' in section
+    assert '"Restrict release tag creation to owner"' in section
