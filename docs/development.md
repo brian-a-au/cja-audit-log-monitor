@@ -86,9 +86,19 @@ GitHub runs every stage on every pull request and every push to `main`, and you 
 
 1. Set the new version in `pyproject.toml` and in `known-differences.json`, and run `python scripts/changelog.py release <version>`. It writes a dated section to `CHANGELOG.md` from the Unreleased entries and the files in `changes/`, then deletes those files.
 2. Merge that change to `main`.
-3. Push a tag that matches the version, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
+3. The owner gives the go for the exact merge commit.
+4. Make a signed, annotated tag that matches the version on that merge commit, and push it, e.g. `git tag -s v0.2.0 <merge commit> -m "Release v0.2.0" && git push origin v0.2.0`.
 
-The tag starts `.github/workflows/release.yml`. It runs CI, checks that the tag matches the version, builds the package, and waits for the maintainer to approve the `pypi` environment. It then publishes to PyPI through trusted publishing, with no stored token, and creates the GitHub release. The release holds the wheel, the sdist and a `SHA256SUMS` file with their checksums.
+The tag push is the release decision. It publishes to PyPI with no further approval, so push the tag only after the go. A tag of the form `v*.*.*` starts `.github/workflows/release.yml`, which does these things in order:
+
+- It runs the CI jobs of `ci.yml` on the tagged commit: ruff and the tests on each Python version, the lowest and the newest dependencies, and a build. It stops when the repository is private, because `ci.yml` then skips its jobs.
+- It checks that the tag is `v` plus the version in `pyproject.toml`, that the tagged commit is on `main`, and that `CHANGELOG.md` has a section for the version.
+- It builds the wheel and the sdist once. It installs the wheel into a new environment and checks `--version` and `--help`, which make no call to Adobe.
+- It uploads those files to PyPI through trusted publishing, with no stored token. The upload job uses the `pypi` environment, which has no required reviewer. It runs only when every job before it passed.
+- It creates the GitHub release with the same files and a `SHA256SUMS` file with their checksums.
+- It checks that PyPI and the GitHub release hold the built files, that `SHA256SUMS` matches them, and that PyPI has a publish attestation for each file.
+
+`tests/test_release_workflow.py` checks these steps in the workflow file.
 
 ## Project layout
 
