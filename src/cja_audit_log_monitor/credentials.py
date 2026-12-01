@@ -347,8 +347,10 @@ def _read_dotenv() -> Source:
             # Each value is read as written: a ``${NAME}`` in it is not replaced, so no
             # field comes from the environment or from another line.
             raw = dotenv_values(path, encoding="utf-8", interpolate=False)
-            # A later line wins, whatever the case of its name. A later release reads
-            # only the upper case names; the notice below says when that would differ.
+            # Names that differ only in case count as one name, and a name in another
+            # case can replace the upper case one. A name that appears twice keeps the
+            # place of its first line. A later release reads only the upper case names;
+            # the notice below says when that would differ.
             values = credential_values({key.lower(): value for key, value in raw.items()})
             if values:
                 warn_if_not_private(path)
@@ -377,9 +379,11 @@ def _upper_case_values(names: Any) -> dict[str, Any]:
 def _deciding_names(names: Any) -> dict[str, str]:
     """For each credential field, the name that decides it when names are read in any case.
 
-    That is the last name in the order of ``names``, e.g. the last line of ``.env``. An
-    empty value counts, because it takes the field away. A name that a later name
-    replaces decides nothing, so it is not listed.
+    That is the last name in the order of ``names``. For ``.env`` this is the order of
+    the dict from python-dotenv, where a name that appears twice keeps the place of its
+    first line, so it is not always the last line. An empty value counts, because it
+    takes the field away. A name that a later name replaces decides nothing, so it is
+    not listed.
     """
     found: dict[str, str] = {}
     for key in names:
