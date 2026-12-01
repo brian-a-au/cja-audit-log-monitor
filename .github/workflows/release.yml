@@ -127,8 +127,9 @@ jobs:
         run: cd dist/packages && sha256sum -- *.whl *.tar.gz > ../SHA256SUMS
       - name: Check the README links in the built packages
         # PyPI shows the README from the package metadata, where a relative link or image
-        # is broken. Every target must be an https:// URL or an anchor. No network call.
-        run: uv run --no-project python scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz
+        # is broken. Every target must be an anchor or an absolute https, http or mailto
+        # URL. It installs the locked dev dependencies and makes no network call itself.
+        run: uv run --locked --extra dev python scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz
       - name: Smoke test the installed wheel
         # A new environment with the built wheel. --version and --help make no call
         # to Adobe.

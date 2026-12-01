@@ -2,46 +2,53 @@
 
 PyPI shows the long description from the package metadata, with no base URL of the
 repository. A link such as ``docs/cli.md`` or an image such as ``docs/showcase.png`` then
-points into pypi.org and is broken. Every link and image target must be an absolute
-``https://`` URL or an anchor in the same page (``#...``).
+points into pypi.org and is broken. Every link and image target must be an anchor in the
+same page (``#...``) or an absolute URL with the scheme ``https``, ``http`` or ``mailto``.
 
 The check reads the long description inside each built wheel (``METADATA``) and source
-package (``PKG-INFO``), or a Markdown file as it is. It makes no network call.
+package (``PKG-INFO``), or a Markdown file as it is. A CommonMark parser (markdown-it-py)
+reads the Markdown, so code blocks, code spans and escaped brackets are not taken for
+links. ``html.parser`` reads the ``href`` and ``src`` values of the HTML in it. The check
+makes no network call.
 
 Usage:
-    python scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz
-    python scripts/check_pypi_readme_links.py README.md
-
-It uses only the standard library.
+    uv run --locked --extra dev python scripts/check_pypi_readme_links.py \
+        dist/packages/*.whl dist/packages/*.tar.gz
+    uv run --locked --extra dev python scripts/check_pypi_readme_links.py README.md
 """
 
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 import tarfile
 import zipfile
 from email import policy
-from email.parser import BytesParser
+from email.parser import Parser
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
-FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-INLINE_CODE = re.compile(r"(`+).*?\1")
-# The target of an inline link or image: ](target) or ](<target>), with an optional title.
-INLINE_TARGET = re.compile(r"\]\(\s*(?:<([^>\n]*)>|([^\s)]*))")
-# The target of a reference definition: [label]: target
-REFERENCE_TARGET = re.compile(r"^ {0,3}\[[^\]]+\]:\s*(?:<([^>\n]*)>|(\S+))")
+from markdown_it import MarkdownIt
+
+ABSOLUTE_SCHEMES = {"https", "http", "mailto"}
+ASCII_WHITESPACE = " \t\n\f\r"
 
 
 def allowed(target: str) -> bool:
-    """An absolute https:// URL or an anchor in the same page."""
-    return target.startswith(("https://", "#"))
+    """An anchor in the same page, or an absolute https, http or mailto URL."""
+    target = target.strip(ASCII_WHITESPACE)
+    if target.startswith("#"):
+        return True
+    parts = urlsplit(target)
+    scheme = parts.scheme.lower()
+    if scheme not in ABSOLUTE_SCHEMES:
+        return False
+    return scheme == "mailto" or bool(parts.netloc)
 
 
 class _HTMLTargets(HTMLParser):
-    """The href and src values of the HTML tags in the text, with their lines."""
+    """The href and src values of the HTML tags in a piece of HTML, with their lines."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -55,43 +62,52 @@ class _HTMLTargets(HTMLParser):
     handle_startendtag = handle_starttag
 
 
-def _prose(markdown: str) -> list[str]:
-    """The lines, with fenced code blocks emptied and inline code removed."""
-    lines = []
-    fence = ""
-    for line in markdown.splitlines():
-        match = FENCE.match(line)
-        if fence:
-            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
-                fence = ""
-            lines.append("")
-        elif match:
-            fence = match.group(1)
-            lines.append("")
-        else:
-            lines.append(INLINE_CODE.sub("", line))
-    return lines
+def _html_targets(html: str, first_line: int) -> list[tuple[int, str]]:
+    parser = _HTMLTargets()
+    parser.feed(html)
+    parser.close()
+    return [(first_line + line - 1, target) for line, target in parser.found]
+
+
+def targets(markdown: str) -> list[tuple[int, str]]:
+    """Every link, image, reference and HTML href or src target, with its line number."""
+    env: dict = {}
+    tokens = MarkdownIt("commonmark").parse(markdown, env)
+    found: list[tuple[int, str]] = []
+    for token in tokens:
+        line = token.map[0] + 1 if token.map else 0
+        if token.type == "html_block":
+            found += _html_targets(token.content, line)
+        for child in token.children or []:
+            if child.type == "link_open":
+                found.append((line, str(child.attrs.get("href", ""))))
+            elif child.type == "image":
+                found.append((line, str(child.attrs.get("src", ""))))
+            elif child.type == "html_inline":
+                found += _html_targets(child.content, line)
+    for reference in env.get("references", {}).values():
+        line = reference["map"][0] + 1 if reference.get("map") else 0
+        found.append((line, reference["href"]))
+    return found
 
 
 def bad_targets(markdown: str) -> list[tuple[int, str]]:
-    """Each link or image target that is not allowed, with its line number."""
-    lines = _prose(markdown)
-    found: list[tuple[int, str]] = []
-    for number, line in enumerate(lines, start=1):
-        for match in INLINE_TARGET.finditer(line):
-            found.append((number, match.group(1) if match.group(1) is not None else match[2]))
-        match = REFERENCE_TARGET.match(line)
-        if match:
-            found.append((number, match.group(1) if match.group(1) is not None else match[2]))
-    html = _HTMLTargets()
-    html.feed("\n".join(lines))
-    html.close()
-    found += html.found
-    return sorted((number, target) for number, target in found if not allowed(target))
+    """Each target that is not allowed, with its line number, in line order."""
+    return sorted((line, target) for line, target in targets(markdown) if not allowed(target))
 
 
-def _payload(data: bytes, source: Path) -> str:
-    message = BytesParser(policy=policy.default).parsebytes(data)
+def _description(data: bytes, source: Path) -> str:
+    """The long description in metadata bytes, which must be UTF-8 and Markdown."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{source}: the metadata is not UTF-8 ({error})") from None
+    message = Parser(policy=policy.default).parsestr(text)
+    kind = str(message.get("Description-Content-Type", "")).split(";")[0].strip().lower()
+    if kind != "text/markdown":
+        raise ValueError(
+            f"{source}: the long description is {kind or 'of no type'!r}, not text/markdown"
+        )
     payload = message.get_payload()
     if not isinstance(payload, str) or not payload.strip():
         raise ValueError(f"{source}: the metadata has no long description")
@@ -107,7 +123,7 @@ def long_description(path: Path) -> str:
             names = [n for n in archive.namelist() if n.endswith(".dist-info/METADATA")]
             if len(names) != 1:
                 raise ValueError(f"{path}: {len(names)} METADATA files, not 1")
-            return _payload(archive.read(names[0]), path)
+            return _description(archive.read(names[0]), path)
     if path.name.endswith(".tar.gz"):
         with tarfile.open(path, mode="r:gz") as archive:
             members = [
@@ -120,7 +136,7 @@ def long_description(path: Path) -> str:
             extracted = archive.extractfile(members[0])
             if extracted is None:
                 raise ValueError(f"{path}: PKG-INFO is not a file")
-            return _payload(extracted.read(), path)
+            return _description(extracted.read(), path)
     raise ValueError(f"{path}: not a wheel, a .tar.gz source package or a Markdown file")
 
 
@@ -134,7 +150,7 @@ def problems(paths: list[Path]) -> list[str]:
             found.append(str(e))
             continue
         found += [
-            f"{path}:{line}: {target!r} is not an https:// URL or an anchor"
+            f"{path}:{line}: {target!r} is not an anchor or an https, http or mailto URL"
             for line, target in bad_targets(text)
         ]
     return found
@@ -152,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in found:
             print(f"  {line}")
         return 1
-    print(f"Every link and image is an https:// URL or an anchor in {len(args.paths)} file(s)")
+    print(f"Every link and image is an anchor or an absolute URL in {len(args.paths)} file(s)")
     return 0
 
 

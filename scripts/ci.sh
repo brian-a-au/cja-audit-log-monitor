@@ -68,7 +68,8 @@ build() {  # the version files, sdist and wheel, their README links, then instal
     rm -rf .ci/dist .ci/smoke
     uv run --no-project python scripts/check_version_sync.py
     uv build --quiet --out-dir .ci/dist
-    uv run --no-project python scripts/check_pypi_readme_links.py .ci/dist/*.whl .ci/dist/*.tar.gz
+    UV_PROJECT_ENVIRONMENT=.ci/venv-build uv run --quiet --locked --extra dev \
+        python scripts/check_pypi_readme_links.py .ci/dist/*.whl .ci/dist/*.tar.gz
     uv venv --quiet .ci/smoke
     uv pip install --quiet --python .ci/smoke .ci/dist/*.whl
     .ci/smoke/bin/cja-audit-log-monitor --help > /dev/null
