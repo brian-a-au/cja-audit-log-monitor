@@ -47,7 +47,7 @@ GATES = {
         "Check the changelog has a section for the version",
         'if ! cut -c "1-${#heading}" CHANGELOG.md | grep -qxF -- "$heading"; then',
     ),
-    "the package builds once": ("build", "Build", "uv build"),
+    "the package builds once": ("build", "Build", "uv build --out-dir dist/packages"),
     "the installed wheel works": (
         "build",
         "Smoke test the installed wheel",
@@ -65,7 +65,7 @@ MORE_GATE_COMMANDS = {
     ],
     "the installed wheel works": [
         'uv venv "$RUNNER_TEMP/smoke"',
-        'uv pip install --python "$RUNNER_TEMP/smoke" dist/*.whl',
+        'uv pip install --python "$RUNNER_TEMP/smoke" dist/packages/*.whl',
         'shown=$("$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --version)',
         'if [ "$shown" != "cja-audit-log-monitor, version $VERSION" ]; then',
     ],
@@ -82,8 +82,8 @@ SIGNED_TAG_CHECKS = [
 # Each check after the upload, in the verify job. Each must be part of a line that is not
 # a comment.
 AFTER_UPLOAD = [
-    "(cd dist && sha256sum --strict -c ../SHA256SUMS)",
-    "sort SHA256SUMS > built.txt",
+    "(cd dist/packages && sha256sum --strict -c ../SHA256SUMS)",
+    "sort dist/SHA256SUMS > built.txt",
     "https://pypi.org/pypi/$project/$version/json",
     "comm -13 built.txt pypi.txt",
     "diff built.txt pypi.txt",
@@ -91,24 +91,28 @@ AFTER_UPLOAD = [
     "sha256sum -c SHA256SUMS",
     "diff expected.txt assets.txt",
     "sort published/SHA256SUMS | diff built.txt -",
-    "cmp SHA256SUMS published/SHA256SUMS",
+    "cmp dist/SHA256SUMS published/SHA256SUMS",
     "/provenance",
     "['attestation_bundles']",
 ]
 # The GitHub release: the check of the files and the release with the build's SHA256SUMS.
 GITHUB_RELEASE = [
-    "(cd dist && sha256sum --strict -c ../SHA256SUMS)",
-    'gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS',
+    "(cd dist/packages && sha256sum --strict -c ../SHA256SUMS)",
+    'gh release create "$GITHUB_REF_NAME" dist/packages/* dist/SHA256SUMS',
 ]
-# The build job writes SHA256SUMS right after the build, outside dist/, and the upload job
-# checks the downloaded files against it before the upload.
+# The build job builds into dist/packages, the folder that the PyPI upload reads, removes
+# the .gitignore that uv build writes there, and writes SHA256SUMS right after into dist/.
+# The artifact is the one folder dist/. The upload job checks the downloaded packages
+# against SHA256SUMS before the upload.
+REMOVE_GITIGNORE = "Remove the .gitignore that uv build writes"
+REMOVE_GITIGNORE_COMMAND = "rm -f dist/packages/.gitignore"
 WRITE_SUMS = "Write SHA256SUMS"
-WRITE_SUMS_COMMAND = "(cd dist && sha256sum -- *.whl *.tar.gz) > SHA256SUMS"
+WRITE_SUMS_COMMAND = "cd dist/packages && sha256sum -- *.whl *.tar.gz > ../SHA256SUMS"
 CHECK_SUMS = "Check the files to upload against SHA256SUMS"
 CHECK_SUMS_COMMANDS = [
-    "(cd dist && sha256sum --strict -c ../SHA256SUMS)",
-    "cut -d' ' -f3 SHA256SUMS | sort > listed.txt",
-    "find dist -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort > present.txt",
+    "(cd dist/packages && sha256sum --strict -c ../SHA256SUMS)",
+    "cut -d' ' -f3 dist/SHA256SUMS | sort > listed.txt",
+    "find dist/packages -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort > present.txt",
     "diff listed.txt present.txt",
 ]
 
@@ -354,30 +358,36 @@ def _step_index(steps: list[dict[str, Any]], match) -> int | None:
 def checksum_problems(workflow: dict[str, Any]) -> list[str]:
     """Each way in which the upload can take files that are not the built ones.
 
-    Empty when the build job writes SHA256SUMS right after the build and puts it in the
-    artifact next to dist/, and the upload job checks the files against it before the upload.
+    Empty when the build job builds into dist/packages, removes the .gitignore of uv build,
+    writes SHA256SUMS right after into dist/ and keeps the one folder dist/ as the artifact,
+    and the upload job checks the packages against it before it uploads dist/packages.
     """
     jobs = workflow["jobs"]
     problems = []
     build = jobs.get("build", {}).get("steps", [])
-    write = _step_index(build, lambda s: s.get("name") == WRITE_SUMS)
     built = _step_index(build, lambda s: s.get("name") == "Build")
+    remove = _step_index(build, lambda s: s.get("name") == REMOVE_GITIGNORE)
+    write = _step_index(build, lambda s: s.get("name") == WRITE_SUMS)
     upload = _step_index(build, lambda s: "upload-artifact" in s.get("uses", ""))
-    if write is None or built is None or upload is None:
-        problems.append("build: no single Build, Write SHA256SUMS and upload-artifact step")
+    if None in (built, remove, write, upload):
+        problems.append("build: no single Build, .gitignore, SHA256SUMS and upload-artifact step")
     else:
-        if write != built + 1:
-            problems.append("build: SHA256SUMS is not written right after the build")
+        if not built + 1 == remove == write - 1:
+            problems.append("build: the .gitignore and SHA256SUMS steps do not follow the build")
         if not write < upload:
             problems.append("build: SHA256SUMS is written after the artifact upload")
-        for key in ("if", "continue-on-error"):
-            if key in build[write]:
-                problems.append(f"build: the step {WRITE_SUMS!r} has {key}")
-        if WRITE_SUMS_COMMAND not in _commands(build[write]):
-            problems.append(f"build: the step does not run {WRITE_SUMS_COMMAND!r}")
-        paths = str(build[upload].get("with", {}).get("path", "")).split()
-        if sorted(paths) != ["SHA256SUMS", "dist/"]:
-            problems.append(f"build: the artifact holds {paths}, not dist/ and SHA256SUMS")
+        for index, name, command in (
+            (remove, REMOVE_GITIGNORE, REMOVE_GITIGNORE_COMMAND),
+            (write, WRITE_SUMS, WRITE_SUMS_COMMAND),
+        ):
+            for key in ("if", "continue-on-error"):
+                if key in build[index]:
+                    problems.append(f"build: the step {name!r} has {key}")
+            if command not in _commands(build[index]):
+                problems.append(f"build: the step does not run {command!r}")
+        path = build[upload].get("with", {}).get("path")
+        if path != "dist/":
+            problems.append(f"build: the artifact path is {path!r}, not the one folder dist/")
     publish = jobs.get("publish", {})
     for key in ("if", "continue-on-error"):
         if key in publish:
@@ -391,10 +401,10 @@ def checksum_problems(workflow: dict[str, Any]) -> list[str]:
         return problems
     if not download < check < pypi:
         problems.append("publish: the check does not run between the download and the upload")
-    if steps[download].get("with", {}).get("path") != ".":
-        problems.append("publish: the artifact is not downloaded next to dist/")
-    if steps[pypi].get("with", {}).get("packages-dir", "dist/") not in ("dist", "dist/"):
-        problems.append("publish: the upload does not read dist/")
+    if steps[download].get("with", {}).get("path") != "dist/":
+        problems.append("publish: the artifact is not downloaded to dist/")
+    if steps[pypi].get("with", {}).get("packages-dir") != "dist/packages/":
+        problems.append("publish: the upload does not read dist/packages/")
     for key in ("if", "continue-on-error"):
         if key in steps[check]:
             problems.append(f"publish: the step {CHECK_SUMS!r} has {key}")
@@ -434,8 +444,21 @@ def _move_check_after_upload(workflow: dict[str, Any]) -> None:
         lambda w: _named_step(w, "build", WRITE_SUMS).update({"if": False}),
         lambda w: _named_step(w, "build", WRITE_SUMS).update({"continue-on-error": True}),
         lambda w: _named_step(w, "build", WRITE_SUMS).update(
-            run="cd dist && sha256sum -- *.whl *.tar.gz > SHA256SUMS"
+            run="cd dist/packages && sha256sum -- *.whl *.tar.gz > SHA256SUMS"
         ),
+        lambda w: w["jobs"]["build"]["steps"].remove(_named_step(w, "build", REMOVE_GITIGNORE)),
+        lambda w: _named_step(w, "build", REMOVE_GITIGNORE).update({"if": False}),
+        lambda w: _publish_step(w, CHECK_SUMS).update(
+            run=_publish_step(w, CHECK_SUMS)["run"].replace(
+                "-mindepth 1", "-mindepth 1 -name '[!.]*'"
+            )
+        ),
+        lambda w: next(
+            s for s in w["jobs"]["publish"]["steps"] if "pypi-publish" in s.get("uses", "")
+        ).pop("with"),
+        lambda w: next(
+            s for s in w["jobs"]["build"]["steps"] if "upload-artifact" in s.get("uses", "")
+        )["with"].update(path="dist/packages/\ndist/SHA256SUMS\n"),
     ],
     ids=[
         "remove_check",
@@ -447,7 +470,12 @@ def _move_check_after_upload(workflow: dict[str, Any]) -> None:
         "remove_write",
         "write_if",
         "write_continue",
-        "write_into_dist",
+        "write_into_packages",
+        "remove_gitignore_step",
+        "gitignore_step_if",
+        "check_skips_hidden_files",
+        "upload_reads_dist",
+        "artifact_of_two_paths",
     ],
 )
 def test_a_checksum_check_that_no_longer_guards_the_upload_is_found(release, change) -> None:
@@ -461,12 +489,52 @@ def test_only_the_build_writes_sha256sums_and_the_release_attaches_it(release) -
     """github-release and verify use the SHA256SUMS of the build, not one of their own."""
     for name, job in release["jobs"].items():
         if name != "build":
-            assert "> SHA256SUMS" not in _runs(job), name
+            assert not re.search(r">\s*\S*SHA256SUMS", _runs(job)), name
     for name in ("github-release", "verify"):
         downloads = [
             s for s in release["jobs"][name]["steps"] if "download-artifact" in s.get("uses", "")
         ]
-        assert [step["with"]["path"] for step in downloads] == ["."], name
+        assert [step["with"]["path"] for step in downloads] == ["dist/"], name
+
+
+def _gnu_tools_or_skip(tmp_path: Path) -> None:
+    """The steps use GNU find -printf and sha256sum --strict, as on the GitHub runner."""
+    if shutil.which("bash") is None or shutil.which("sha256sum", path="/usr/bin:/bin") is None:
+        pytest.skip("bash or sha256sum is not installed")
+    find = subprocess.run(  # noqa: S603
+        ["find", ".", "-maxdepth", "0", "-printf", ""],  # noqa: S607
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        check=False,
+    )
+    if find.returncode != 0:
+        pytest.skip("find has no -printf here (GNU find runs on GitHub)")
+
+
+@pytest.mark.parametrize(
+    ("extra", "passed"),
+    [(None, True), (".hidden", False), ("other.whl", False)],
+    ids=["only_the_built_files", "a_hidden_file_was_added", "a_file_was_added"],
+)
+def test_the_build_steps_and_the_upload_check_work_together(
+    release, tmp_path, extra, passed
+) -> None:
+    """Run the build steps after the build, then the check of the upload job, in bash."""
+    _gnu_tools_or_skip(tmp_path)
+    packages = tmp_path / "dist" / "packages"
+    packages.mkdir(parents=True)
+    for name in (WHEEL, SDIST, ".gitignore"):
+        (packages / name).write_text(name, encoding="utf-8")
+    env = {"PATH": "/usr/bin:/bin"}
+    for name in (REMOVE_GITIGNORE, WRITE_SUMS):
+        result = _bash_step(tmp_path, _named_step(release, "build", name)["run"], env)
+        assert result.returncode == 0, result.stderr
+    assert not (packages / ".gitignore").exists()
+    if extra:
+        (packages / extra).write_text("not built", encoding="utf-8")
+    result = _bash_step(tmp_path, _publish_step(release, CHECK_SUMS)["run"], env)
+    assert (result.returncode == 0) is passed, result.stdout + result.stderr
 
 
 WHEEL = "cja_audit_log_monitor-1.2.3-py3-none-any.whl"
