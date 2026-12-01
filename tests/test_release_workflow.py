@@ -21,6 +21,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
+CI_SCRIPT = ROOT / "scripts" / "ci.sh"
 DEVELOPMENT = ROOT / "docs" / "development.md"
 
 # Each gate before the upload: the job and the step that hold it, and a command that the
@@ -47,11 +48,22 @@ GATES = {
         "Check the changelog has a section for the version",
         'if ! cut -c "1-${#heading}" CHANGELOG.md | grep -qxF -- "$heading"; then',
     ),
+    "the version files agree": (
+        "build",
+        "Check the version files agree",
+        "uv run --no-project python scripts/check_version_sync.py",
+    ),
     "the package builds once": ("build", "Build", "uv build --out-dir dist/packages"),
     "the installed wheel works": (
         "build",
         "Smoke test the installed wheel",
         '"$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --help',
+    ),
+    "the README links work on PyPI": (
+        "build",
+        "Check the README links in the built packages",
+        "uv run --no-project python scripts/check_pypi_readme_links.py"
+        " dist/packages/*.whl dist/packages/*.tar.gz",
     ),
 }
 # Each gate may pin more commands than the one in GATES. All must be on lines that are not
@@ -277,6 +289,71 @@ def _job_goes_on_after_failure(workflow: dict[str, Any]) -> None:
 def _remove_step(workflow: dict[str, Any]) -> None:
     steps = workflow["jobs"]["build"]["steps"]
     steps.remove(_signed_tag_step(workflow))
+
+
+def _build_step(workflow: dict[str, Any], gate: str) -> dict[str, Any]:
+    return next(s for s in workflow["jobs"]["build"]["steps"] if s.get("name") == GATES[gate][1])
+
+
+NEW_GATES = ["the version files agree", "the README links work on PyPI"]
+
+
+@pytest.mark.parametrize("gate", NEW_GATES)
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda w, g: _build_step(w, g).update(
+            run="\n".join(f"# {line}" for line in _build_step(w, g)["run"].splitlines())
+        ),
+        lambda w, g: _build_step(w, g).update({"if": False}),
+        lambda w, g: _build_step(w, g).update({"continue-on-error": True}),
+        lambda w, g: w["jobs"]["build"]["steps"].remove(_build_step(w, g)),
+    ],
+    ids=["comment_out", "step_if", "step_continue", "remove_step"],
+)
+def test_a_version_or_readme_gate_that_no_longer_stops_the_upload_is_found(
+    release, gate, change
+) -> None:
+    assert gate_problems(release) == []
+    workflow = copy.deepcopy(release)
+    change(workflow, gate)
+    assert any(problem.startswith(gate) for problem in gate_problems(workflow))
+
+
+def test_the_version_gate_runs_before_the_build_and_the_readme_gate_on_the_built_files(
+    release,
+) -> None:
+    steps = release["jobs"]["build"]["steps"]
+    names = [s.get("name") for s in steps]
+    upload = next(i for i, s in enumerate(steps) if "upload-artifact" in s.get("uses", ""))
+    assert names.index(GATES["the version files agree"][1]) < names.index("Build")
+    readme = names.index(GATES["the README links work on PyPI"][1])
+    assert names.index("Build") < readme < upload
+
+
+def test_pull_requests_run_the_version_and_readme_gates() -> None:
+    """ci.yml and scripts/ci.sh run both scripts, so a pull request finds a mismatch."""
+    build = _load(CI)["jobs"]["build"]
+    names = [s.get("name") for s in build["steps"]]
+    version = names.index("Check the version files agree")
+    readme = names.index("Check the README links in the built packages")
+    assert version < names.index("Build sdist and wheel") < readme
+    for index in (version, readme):
+        assert not {"if", "continue-on-error"} & set(build["steps"][index])
+    commands = _commands(build["steps"][version]) + _commands(build["steps"][readme])
+    assert "uv run --no-project python scripts/check_version_sync.py" in commands
+    assert (
+        "uv run --no-project python scripts/check_pypi_readme_links.py dist/*.whl dist/*.tar.gz"
+        in commands
+    )
+    script = CI_SCRIPT.read_text(encoding="utf-8")
+    body = script[script.index("build() {") : script.index("\n}\n", script.index("build() {"))]
+    lines = [line.strip() for line in body.splitlines()]
+    assert "uv run --no-project python scripts/check_version_sync.py" in lines
+    assert (
+        "uv run --no-project python scripts/check_pypi_readme_links.py"
+        " .ci/dist/*.whl .ci/dist/*.tar.gz" in lines
+    )
 
 
 def _upload_skips_build(workflow: dict[str, Any]) -> None:

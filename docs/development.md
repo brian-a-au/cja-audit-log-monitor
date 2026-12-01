@@ -68,7 +68,7 @@ The full run starts these stages at the same time, as `.github/workflows/ci.yml`
 - lint and tests on each Python version, each in its own environment under `.ci/`
 - the floors stage, which installs the lowest versions of the direct dependencies that `pyproject.toml` allows and runs the tests on Python 3.11
 - the newest stage, which installs the newest versions of the dependencies and runs the tests on Python 3.14
-- a build of the sdist and wheel, then a test install of the wheel, which runs `cja-audit-log-monitor --help`
+- a check that the version files agree, a build of the sdist and wheel, a check of the README links inside them, then a test install of the wheel, which runs `cja-audit-log-monitor --help`
 
 Each version stage runs `ruff check`, `ruff format --check` and the tests. The tests run in parallel with pytest-xdist: one worker per core in the quick check and on GitHub, and 2 workers per stage in the full run, where six stages share the machine. Each stage writes its output to `.ci/logs/<stage>.log` and has its own temp folder and coverage file, so the stages do not share files. The script prints one line per stage, the end of the log of any stage that failed, and `All checks passed.` when every stage passed. `uv.lock` is tracked in the repository, so `uv sync` installs the same versions on every machine. Your normal `.venv` is not changed. uv downloads any Python version you do not have.
 
@@ -84,7 +84,7 @@ GitHub runs every stage on every pull request and every push to `main`, and you 
 
 ## Releases
 
-1. Set the new version in `pyproject.toml` and in `known-differences.json`, and run `python scripts/changelog.py release <version>`. It writes a dated section to `CHANGELOG.md` from the Unreleased entries and the files in `changes/`, then deletes those files.
+1. Set the new version in `pyproject.toml` and in `known-differences.json`, run `uv lock` so that `uv.lock` has it too, and run `python scripts/changelog.py release <version>`. It writes a dated section to `CHANGELOG.md` from the Unreleased entries and the files in `changes/`, then deletes those files.
 2. Merge that change to `main`.
 3. The owner gives the go for the exact merge commit.
 4. Make a signed, annotated tag that matches the version on that merge commit, and push it, e.g. `git tag -s v0.2.0 <merge commit> -m "Release v0.2.0" && git push origin v0.2.0`.
@@ -94,7 +94,8 @@ The tag push is the release decision. It publishes to PyPI with no further appro
 - It runs the CI jobs of `ci.yml` on the tagged commit: ruff and the tests on each Python version, the lowest and the newest dependencies, and a build. It stops when the repository is private, because `ci.yml` then skips its jobs.
 - It checks that the tag is `v` plus the version in `pyproject.toml`, and that the tag is a signed, annotated tag on the tagged commit whose signature GitHub has verified. A lightweight tag or an unsigned tag stops the release.
 - It checks that the tagged commit is on `main`, and that `CHANGELOG.md` has a section for the version.
-- It builds the wheel and the sdist once into `dist/packages`. Right after the build it deletes the `.gitignore` that `uv build` writes there, and writes a `SHA256SUMS` file with their checksums to `dist/`. The `dist` artifact is the one folder `dist/`, so the file travels with the built files. The job then installs the wheel into a new environment and checks `--version` and `--help`, which make no call to Adobe.
+- It runs `scripts/check_version_sync.py`, which checks that `known-differences.json` (`tool_version`) and `uv.lock` (the project's own package) state the version of `pyproject.toml`. It names each file that differs with both values. `scripts/ci.sh` and `ci.yml` run it too, so a pull request finds a mismatch.
+- It builds the wheel and the sdist once into `dist/packages`. Right after the build it deletes the `.gitignore` that `uv build` writes there, and writes a `SHA256SUMS` file with their checksums to `dist/`. The `dist` artifact is the one folder `dist/`, so the file travels with the built files. The job then runs `scripts/check_pypi_readme_links.py` on the wheel and the sdist. PyPI shows the README from the package metadata, where a relative link or a relative image is broken, so every link and image target must be an `https://` URL or an anchor in the page. The check reads only the built files and makes no network call. `scripts/ci.sh` and `ci.yml` run it on every pull request too. The job then installs the wheel into a new environment and checks `--version` and `--help`, which make no call to Adobe.
 - It checks the downloaded files against `SHA256SUMS` with `sha256sum -c`, and checks that `dist/packages` holds no other file, hidden or not. Only then does it upload the files in `dist/packages` to PyPI through trusted publishing, with no stored token. `SHA256SUMS` is in `dist/`, so it is not uploaded to PyPI. The upload job uses the `pypi` environment, which has no required reviewer. It runs only when every job before it passed.
 - It creates the GitHub release with the same files and the same `SHA256SUMS` that the build wrote.
 - It checks that PyPI and the GitHub release hold the built files, that the `SHA256SUMS` of the release is the one the build wrote, and that PyPI has a publish attestation for each file. It tries again while PyPI does not list a built file yet. It fails at once when PyPI lists a file with another digest or a file that was not built.
