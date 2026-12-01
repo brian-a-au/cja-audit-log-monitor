@@ -8,6 +8,8 @@ A gate also fails when its step is gone, its command is only in a comment, or it
 
 import copy
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +43,7 @@ GATES = {
     "the changelog has a section": (
         "build",
         "Check the changelog has a section for the version",
-        'if ! grep -q "^## \\[$VERSION\\] - " CHANGELOG.md; then',
+        'if ! cut -c "1-${#heading}" CHANGELOG.md | grep -qxF -- "$heading"; then',
     ),
     "the package builds once": ("build", "Build", "uv build"),
     "the installed wheel works": (
@@ -49,6 +51,22 @@ GATES = {
         "Smoke test the installed wheel",
         '"$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --help',
     ),
+}
+# Each gate may pin more commands than the one in GATES. All must be on lines that are not
+# comments.
+MORE_GATE_COMMANDS = {
+    "the tagged commit is on main": [
+        'if [ "$fetched" != true ]; then',
+    ],
+    "the changelog has a section": [
+        'heading="## [$VERSION] - "',
+    ],
+    "the installed wheel works": [
+        'uv venv "$RUNNER_TEMP/smoke"',
+        'uv pip install --python "$RUNNER_TEMP/smoke" dist/*.whl',
+        'shown=$("$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --version)',
+        'if [ "$shown" != "cja-audit-log-monitor, version $VERSION" ]; then',
+    ],
 }
 # The only gate with an ``if``: it runs, and fails, when the CI jobs were skipped.
 ALLOWED_IF = {"Check that CI ran": "github.event.repository.private"}
@@ -59,14 +77,22 @@ SIGNED_TAG_CHECKS = [
     'if [ "$(jq -r .object.sha answer.json)" != "$GITHUB_SHA" ]; then',
     'if [ "$(jq -r .verification.verified answer.json)" != "true" ]; then',
 ]
-# Each check after the upload, in the verify job.
+# Each check after the upload, in the verify job. Each must be part of a line that is not
+# a comment.
 AFTER_UPLOAD = [
     "https://pypi.org/pypi/$project/$version/json",
     "diff built.txt pypi.txt",
     "gh release download",
     "sha256sum -c SHA256SUMS",
     "diff expected.txt assets.txt",
+    "sort published/SHA256SUMS | diff built.txt -",
     "/provenance",
+    "['attestation_bundles']",
+]
+# The GitHub release: the checksums and the release itself.
+GITHUB_RELEASE = [
+    "> SHA256SUMS",
+    'gh release create "$GITHUB_REF_NAME" dist/*',
 ]
 
 
@@ -124,8 +150,32 @@ def gate_problems(workflow: dict[str, Any]) -> list[str]:
             problems.append(f"{gate}: the step has continue-on-error")
         if step.get("if") != ALLOWED_IF.get(step_name):
             problems.append(f"{gate}: the step has the condition {step.get('if')!r}")
-        if command not in _commands(step):
-            problems.append(f"{gate}: the step does not run {command!r}")
+        for wanted in [command, *MORE_GATE_COMMANDS.get(gate, [])]:
+            if wanted not in _commands(step):
+                problems.append(f"{gate}: the step does not run {wanted!r}")
+    return problems
+
+
+def after_upload_problems(workflow: dict[str, Any], job_name: str, checks: list[str]) -> list[str]:
+    """Each way in which a job after the upload does not run its checks. Empty when all run.
+
+    No step and not the job may have an ``if`` or ``continue-on-error``, and each check must
+    be part of a line that is not a comment.
+    """
+    job = workflow["jobs"].get(job_name, {})
+    problems = []
+    for key in ("if", "continue-on-error"):
+        if key in job:
+            problems.append(f"{job_name}: the job has {key}")
+    steps = job.get("steps", [])
+    for step in steps:
+        for key in ("if", "continue-on-error"):
+            if key in step:
+                problems.append(f"{job_name}: the step {step.get('name')!r} has {key}")
+    commands = [line for step in steps for line in _commands(step)]
+    for check in checks:
+        if not any(check in line for line in commands):
+            problems.append(f"{job_name}: no step runs {check!r}")
     return problems
 
 
@@ -241,17 +291,97 @@ def test_the_built_files_are_the_uploaded_files(release) -> None:
 
 
 def test_the_github_release_comes_after_the_upload_and_has_checksums(release) -> None:
-    job = release["jobs"]["github-release"]
-    assert _needs(job) == ["publish"]
-    assert "> SHA256SUMS" in _runs(job)
-    assert 'gh release create "$GITHUB_REF_NAME" dist/*' in _runs(job)
+    assert _needs(release["jobs"]["github-release"]) == ["publish"]
+    assert after_upload_problems(release, "github-release", GITHUB_RELEASE) == []
 
 
 def test_the_checks_after_the_upload_run_last(release) -> None:
-    job = release["jobs"]["verify"]
-    assert _needs(job) == ["github-release"]
-    for text in AFTER_UPLOAD:
-        assert text in _runs(job), text
+    assert _needs(release["jobs"]["verify"]) == ["github-release"]
+    assert after_upload_problems(release, "verify", AFTER_UPLOAD) == []
+
+
+def _named_step(workflow: dict[str, Any], job_name: str, step_name: str) -> dict[str, Any]:
+    return next(s for s in workflow["jobs"][job_name]["steps"] if s.get("name") == step_name)
+
+
+def _last_run_step(workflow: dict[str, Any], job_name: str) -> dict[str, Any]:
+    return [s for s in workflow["jobs"][job_name]["steps"] if "run" in s][-1]
+
+
+@pytest.mark.parametrize("job_name", ["github-release", "verify"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda step, job: step.update(
+            run="\n".join(f"# {line}" for line in step["run"].splitlines())
+        ),
+        lambda step, job: step.update({"if": False}),
+        lambda step, job: step.update({"continue-on-error": True}),
+        lambda step, job: job.update({"if": False}),
+        lambda step, job: job.update({"continue-on-error": True}),
+    ],
+    ids=["comment_out", "step_if", "step_continue", "job_if", "job_continue"],
+)
+def test_a_check_after_the_upload_that_no_longer_runs_is_found(release, job_name, change) -> None:
+    checks = {"github-release": GITHUB_RELEASE, "verify": AFTER_UPLOAD}[job_name]
+    workflow = copy.deepcopy(release)
+    change(_last_run_step(workflow, job_name), workflow["jobs"][job_name])
+    assert after_upload_problems(workflow, job_name, checks) != []
+
+
+def _bash_step(tmp_path: Path, script: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash is not installed")
+    return subprocess.run(  # noqa: S603
+        [bash, "-e", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_main_check_fails_with_a_clear_message_when_every_fetch_fails(
+    release, tmp_path
+) -> None:
+    """A fetch that fails 5 times is reported as such, not as a commit that is off main."""
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name, body in {
+        "git": "exit 1",
+        "timeout": 'shift; exec "$@"',
+        "sleep": "exit 0",
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    step = _named_step(release, "build", "Check the tagged commit is on main")
+    env = {"PATH": f"{tools}:/usr/bin:/bin", "GITHUB_SHA": "abc123"}
+    result = _bash_step(tmp_path, step["run"], env)
+    assert result.returncode == 1
+    assert "The fetch of main failed 5 times" in result.stdout
+    assert "is not on main" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("changelog", "found"),
+    [
+        ("# Changelog\n\n## [1.2.3] - 2026-01-01\n", True),
+        ("# Changelog\n\n## [1x2x3] - 2026-01-01\n", False),
+        ("# Changelog\n\n ## [1.2.3] - 2026-01-01\n", False),
+        ("# Changelog\n\n## [1.2.30] - 2026-01-01\n", False),
+        ("# Changelog\n", False),
+    ],
+)
+def test_the_changelog_check_matches_the_heading_as_fixed_text_at_the_line_start(
+    release, tmp_path, changelog, found
+) -> None:
+    (tmp_path / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+    step = _named_step(release, "build", "Check the changelog has a section for the version")
+    env = {"PATH": "/usr/bin:/bin", "VERSION": "1.2.3"}
+    result = _bash_step(tmp_path, step["run"], env)
+    assert (result.returncode == 0) is found, result.stdout
 
 
 def test_no_job_waits_for_a_person(release) -> None:

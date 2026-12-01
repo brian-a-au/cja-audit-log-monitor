@@ -84,20 +84,29 @@ jobs:
           echo "$GITHUB_REF_NAME is a signed, annotated tag on $GITHUB_SHA"
       - name: Check the tagged commit is on main
         run: |
+          fetched=false
           for wait in 10 20 30 40 0; do
             if timeout 60 git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
+              fetched=true
               break
             fi
             echo "The fetch of main failed; trying again in $wait seconds"
             sleep "$wait"
           done
+          if [ "$fetched" != true ]; then
+            echo "The fetch of main failed 5 times, so the step cannot check that $GITHUB_SHA is on main"
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "The tagged commit $GITHUB_SHA is not on main"
             exit 1
           fi
       - name: Check the changelog has a section for the version
         run: |
-          if ! grep -q "^## \[$VERSION\] - " CHANGELOG.md; then
+          # The heading is matched as fixed text at the start of a line, so a dot in
+          # the version matches only a dot.
+          heading="## [$VERSION] - "
+          if ! cut -c "1-${#heading}" CHANGELOG.md | grep -qxF -- "$heading"; then
             echo "CHANGELOG.md has no section for $VERSION"
             exit 1
           fi
