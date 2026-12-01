@@ -92,13 +92,27 @@ GitHub runs every stage on every pull request and every push to `main`, and you 
 The tag push is the release decision. It publishes to PyPI with no further approval, so push the tag only after the go. A tag of the form `v*.*.*` starts `.github/workflows/release.yml`, which does these things in order:
 
 - It runs the CI jobs of `ci.yml` on the tagged commit: ruff and the tests on each Python version, the lowest and the newest dependencies, and a build. It stops when the repository is private, because `ci.yml` then skips its jobs.
-- It checks that the tag is `v` plus the version in `pyproject.toml`, that the tagged commit is on `main`, and that `CHANGELOG.md` has a section for the version.
+- It checks that the tag is `v` plus the version in `pyproject.toml`, and that the tag is a signed, annotated tag on the tagged commit whose signature GitHub has verified. A lightweight tag or an unsigned tag stops the release.
+- It checks that the tagged commit is on `main`, and that `CHANGELOG.md` has a section for the version.
 - It builds the wheel and the sdist once. It installs the wheel into a new environment and checks `--version` and `--help`, which make no call to Adobe.
 - It uploads those files to PyPI through trusted publishing, with no stored token. The upload job uses the `pypi` environment, which has no required reviewer. It runs only when every job before it passed.
 - It creates the GitHub release with the same files and a `SHA256SUMS` file with their checksums.
 - It checks that PyPI and the GitHub release hold the built files, that `SHA256SUMS` matches them, and that PyPI has a publish attestation for each file.
 
 `tests/test_release_workflow.py` checks these steps in the workflow file.
+
+### When a job fails after the upload
+
+Once the `publish` job has passed, the version is on PyPI, and PyPI never takes the same file name twice. Do not use **Re-run all jobs** then. It would build the package again and run `publish` again, and that upload fails because the files are already there. The new sdist would also have other digests than the published one.
+
+Use **Re-run failed jobs** in the Actions tab instead. It runs only the jobs that failed and the jobs after them, with the files that the first `build` job made.
+
+- If `github-release` failed before it created the release, a rerun of the failed jobs creates the release and then runs `verify`.
+- If `github-release` failed after it created the release, its rerun fails, because the release exists. Then compare the assets of the release with the `dist` artifact of the run, add any missing file with `gh release upload v<version> <file>`, and run the commands of the `verify` job by hand.
+- If only `verify` failed, a rerun of the failed jobs runs `verify` again. Read its log first. A wrong digest is a real fault, and a rerun does not fix it.
+- If `publish` failed after PyPI took one of the two files, stop and look at PyPI before you do anything else.
+
+No release of this repository has needed this recovery yet, so none of these steps has been used in a real release.
 
 ## Project layout
 
