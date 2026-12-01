@@ -7,9 +7,11 @@ A gate also fails when its step is gone, its command is only in a comment, or it
 """
 
 import copy
+import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -80,19 +82,34 @@ SIGNED_TAG_CHECKS = [
 # Each check after the upload, in the verify job. Each must be part of a line that is not
 # a comment.
 AFTER_UPLOAD = [
+    "(cd dist && sha256sum --strict -c ../SHA256SUMS)",
+    "sort SHA256SUMS > built.txt",
     "https://pypi.org/pypi/$project/$version/json",
+    "comm -13 built.txt pypi.txt",
     "diff built.txt pypi.txt",
     "gh release download",
     "sha256sum -c SHA256SUMS",
     "diff expected.txt assets.txt",
     "sort published/SHA256SUMS | diff built.txt -",
+    "cmp SHA256SUMS published/SHA256SUMS",
     "/provenance",
     "['attestation_bundles']",
 ]
-# The GitHub release: the checksums and the release itself.
+# The GitHub release: the check of the files and the release with the build's SHA256SUMS.
 GITHUB_RELEASE = [
-    "> SHA256SUMS",
-    'gh release create "$GITHUB_REF_NAME" dist/*',
+    "(cd dist && sha256sum --strict -c ../SHA256SUMS)",
+    'gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS',
+]
+# The build job writes SHA256SUMS right after the build, outside dist/, and the upload job
+# checks the downloaded files against it before the upload.
+WRITE_SUMS = "Write SHA256SUMS"
+WRITE_SUMS_COMMAND = "(cd dist && sha256sum -- *.whl *.tar.gz) > SHA256SUMS"
+CHECK_SUMS = "Check the files to upload against SHA256SUMS"
+CHECK_SUMS_COMMANDS = [
+    "(cd dist && sha256sum --strict -c ../SHA256SUMS)",
+    "cut -d' ' -f3 SHA256SUMS | sort > listed.txt",
+    "find dist -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort > present.txt",
+    "diff listed.txt present.txt",
 ]
 
 
@@ -327,6 +344,215 @@ def test_a_check_after_the_upload_that_no_longer_runs_is_found(release, job_name
     workflow = copy.deepcopy(release)
     change(_last_run_step(workflow, job_name), workflow["jobs"][job_name])
     assert after_upload_problems(workflow, job_name, checks) != []
+
+
+def _step_index(steps: list[dict[str, Any]], match) -> int | None:
+    found = [i for i, step in enumerate(steps) if match(step)]
+    return found[0] if len(found) == 1 else None
+
+
+def checksum_problems(workflow: dict[str, Any]) -> list[str]:
+    """Each way in which the upload can take files that are not the built ones.
+
+    Empty when the build job writes SHA256SUMS right after the build and puts it in the
+    artifact next to dist/, and the upload job checks the files against it before the upload.
+    """
+    jobs = workflow["jobs"]
+    problems = []
+    build = jobs.get("build", {}).get("steps", [])
+    write = _step_index(build, lambda s: s.get("name") == WRITE_SUMS)
+    built = _step_index(build, lambda s: s.get("name") == "Build")
+    upload = _step_index(build, lambda s: "upload-artifact" in s.get("uses", ""))
+    if write is None or built is None or upload is None:
+        problems.append("build: no single Build, Write SHA256SUMS and upload-artifact step")
+    else:
+        if write != built + 1:
+            problems.append("build: SHA256SUMS is not written right after the build")
+        if not write < upload:
+            problems.append("build: SHA256SUMS is written after the artifact upload")
+        for key in ("if", "continue-on-error"):
+            if key in build[write]:
+                problems.append(f"build: the step {WRITE_SUMS!r} has {key}")
+        if WRITE_SUMS_COMMAND not in _commands(build[write]):
+            problems.append(f"build: the step does not run {WRITE_SUMS_COMMAND!r}")
+        paths = str(build[upload].get("with", {}).get("path", "")).split()
+        if sorted(paths) != ["SHA256SUMS", "dist/"]:
+            problems.append(f"build: the artifact holds {paths}, not dist/ and SHA256SUMS")
+    publish = jobs.get("publish", {})
+    for key in ("if", "continue-on-error"):
+        if key in publish:
+            problems.append(f"publish: the job has {key}")
+    steps = publish.get("steps", [])
+    download = _step_index(steps, lambda s: "download-artifact" in s.get("uses", ""))
+    check = _step_index(steps, lambda s: s.get("name") == CHECK_SUMS)
+    pypi = _step_index(steps, lambda s: "gh-action-pypi-publish" in s.get("uses", ""))
+    if download is None or check is None or pypi is None:
+        problems.append("publish: no single download, check and upload step")
+        return problems
+    if not download < check < pypi:
+        problems.append("publish: the check does not run between the download and the upload")
+    if steps[download].get("with", {}).get("path") != ".":
+        problems.append("publish: the artifact is not downloaded next to dist/")
+    if steps[pypi].get("with", {}).get("packages-dir", "dist/") not in ("dist", "dist/"):
+        problems.append("publish: the upload does not read dist/")
+    for key in ("if", "continue-on-error"):
+        if key in steps[check]:
+            problems.append(f"publish: the step {CHECK_SUMS!r} has {key}")
+    for command in CHECK_SUMS_COMMANDS:
+        if command not in _commands(steps[check]):
+            problems.append(f"publish: the check does not run {command!r}")
+    return problems
+
+
+def test_the_upload_checks_the_files_against_the_sums_of_the_build(release) -> None:
+    assert checksum_problems(release) == []
+
+
+def _publish_step(workflow: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(s for s in workflow["jobs"]["publish"]["steps"] if s.get("name") == name)
+
+
+def _move_check_after_upload(workflow: dict[str, Any]) -> None:
+    steps = workflow["jobs"]["publish"]["steps"]
+    step = _publish_step(workflow, CHECK_SUMS)
+    steps.remove(step)
+    steps.append(step)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda w: w["jobs"]["publish"]["steps"].remove(_publish_step(w, CHECK_SUMS)),
+        lambda w: _publish_step(w, CHECK_SUMS).update(
+            run="\n".join(f"# {line}" for line in _publish_step(w, CHECK_SUMS)["run"].splitlines())
+        ),
+        lambda w: _publish_step(w, CHECK_SUMS).update({"if": False}),
+        lambda w: _publish_step(w, CHECK_SUMS).update({"continue-on-error": True}),
+        lambda w: w["jobs"]["publish"].update({"continue-on-error": True}),
+        _move_check_after_upload,
+        lambda w: w["jobs"]["build"]["steps"].remove(_named_step(w, "build", WRITE_SUMS)),
+        lambda w: _named_step(w, "build", WRITE_SUMS).update({"if": False}),
+        lambda w: _named_step(w, "build", WRITE_SUMS).update({"continue-on-error": True}),
+        lambda w: _named_step(w, "build", WRITE_SUMS).update(
+            run="cd dist && sha256sum -- *.whl *.tar.gz > SHA256SUMS"
+        ),
+    ],
+    ids=[
+        "remove_check",
+        "comment_out_check",
+        "check_if",
+        "check_continue",
+        "job_continue",
+        "check_after_upload",
+        "remove_write",
+        "write_if",
+        "write_continue",
+        "write_into_dist",
+    ],
+)
+def test_a_checksum_check_that_no_longer_guards_the_upload_is_found(release, change) -> None:
+    assert checksum_problems(release) == []
+    workflow = copy.deepcopy(release)
+    change(workflow)
+    assert checksum_problems(workflow) != []
+
+
+def test_only_the_build_writes_sha256sums_and_the_release_attaches_it(release) -> None:
+    """github-release and verify use the SHA256SUMS of the build, not one of their own."""
+    for name, job in release["jobs"].items():
+        if name != "build":
+            assert "> SHA256SUMS" not in _runs(job), name
+    for name in ("github-release", "verify"):
+        downloads = [
+            s for s in release["jobs"][name]["steps"] if "download-artifact" in s.get("uses", "")
+        ]
+        assert [step["with"]["path"] for step in downloads] == ["."], name
+
+
+WHEEL = "cja_audit_log_monitor-1.2.3-py3-none-any.whl"
+SDIST = "cja_audit_log_monitor-1.2.3.tar.gz"
+BUILT = {WHEEL: "a" * 64, SDIST: "b" * 64}
+
+
+def _pypi_answer(files: dict[str, str]) -> str:
+    urls = [{"filename": name, "digests": {"sha256": digest}} for name, digest in files.items()]
+    return json.dumps({"urls": urls})
+
+
+def _run_pypi_check(release, tmp_path: Path, answers: list[str | None]):
+    """Run the PyPI step with a stand-in curl that gives the answers in turn.
+
+    ``None`` is a failed request, as when PyPI does not know the version yet. The last
+    answer repeats. Returns the result and the number of requests.
+    """
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    replies = tmp_path / "replies"
+    replies.mkdir()
+    for i, answer in enumerate(answers, start=1):
+        (replies / f"{i}.json").write_text(answer or "", encoding="utf-8")
+    (replies / "last.json").write_text(answers[-1] or "", encoding="utf-8")
+    curl = "\n".join(
+        [
+            'n=$(cat "$TRIES" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TRIES"',
+            'answer="$REPLIES/$n.json"; [ -f "$answer" ] || answer="$REPLIES/last.json"',
+            '[ -s "$answer" ] || exit 22',
+            'while [ "$1" != "-o" ]; do shift; done',
+            'cp "$answer" "$2"',
+        ]
+    )
+    for name, body in {
+        "curl": curl,
+        "sleep": "exit 0",
+        "python3": f'exec "{sys.executable}" "$@"',
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    lines = sorted(f"{digest}  {name}" for name, digest in BUILT.items())
+    (tmp_path / "built.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tries = tmp_path / "tries"
+    step = _named_step(release, "verify", "Check PyPI lists the built files")
+    env = {
+        "PATH": f"{tools}:/usr/bin:/bin",
+        "GITHUB_REF_NAME": "v1.2.3",
+        "TRIES": str(tries),
+        "REPLIES": str(replies),
+    }
+    result = _bash_step(tmp_path, step["run"], env)
+    return result, int(tries.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("answers", "passed", "tries"),
+    [
+        ([_pypi_answer(BUILT)], True, 1),
+        ([None, _pypi_answer(BUILT)], True, 2),
+        ([_pypi_answer({WHEEL: BUILT[WHEEL]}), _pypi_answer(BUILT)], True, 2),
+        ([_pypi_answer({WHEEL: BUILT[WHEEL]})], False, 10),
+        ([None], False, 10),
+        ([_pypi_answer({**BUILT, WHEEL: "c" * 64})], False, 1),
+        ([_pypi_answer({WHEEL: "c" * 64})], False, 1),
+        ([_pypi_answer({**BUILT, "other-1.2.3.tar.gz": "d" * 64})], False, 1),
+    ],
+    ids=[
+        "listed_at_once",
+        "version_not_there_yet",
+        "file_not_listed_yet",
+        "file_never_listed",
+        "version_never_there",
+        "wrong_digest",
+        "wrong_digest_and_a_file_missing",
+        "file_that_was_not_built",
+    ],
+)
+def test_the_pypi_check_waits_only_for_files_that_are_not_listed_yet(
+    release, tmp_path, answers, passed, tries
+) -> None:
+    result, made = _run_pypi_check(release, tmp_path, answers)
+    assert (result.returncode == 0) is passed, result.stdout + result.stderr
+    assert made == tries
+    if not passed and tries == 1:
+        assert "another digest" in result.stdout
 
 
 def _bash_step(tmp_path: Path, script: str, env: dict[str, str]) -> subprocess.CompletedProcess:

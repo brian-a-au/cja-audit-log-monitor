@@ -112,6 +112,10 @@ jobs:
           fi
       - name: Build
         run: uv build
+      - name: Write SHA256SUMS
+        # Right after the build, outside dist/, so that the PyPI upload does not take it.
+        # It travels in the dist artifact, and the later jobs check the files against it.
+        run: (cd dist && sha256sum -- *.whl *.tar.gz) > SHA256SUMS
       - name: Smoke test the installed wheel
         # A new environment with the built wheel. --version and --help make no call
         # to Adobe.
@@ -127,7 +131,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
-          path: dist/
+          # The artifact holds dist/ and SHA256SUMS next to it.
+          path: |
+            dist/
+            SHA256SUMS
 
   publish:
     # Every gate is in ci or build. A gate that fails or is skipped stops the upload.
@@ -140,7 +147,15 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
-          path: dist/
+          path: .
+      - name: Check the files to upload against SHA256SUMS
+        # The upload takes every file in dist/. Each must be a file that the build job
+        # built and tested, and dist/ must hold no other file.
+        run: |
+          (cd dist && sha256sum --strict -c ../SHA256SUMS)
+          cut -d' ' -f3 SHA256SUMS | sort > listed.txt
+          find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | sort > present.txt
+          diff listed.txt present.txt
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
   github-release:
@@ -153,13 +168,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
-          path: dist/
-      - name: Write SHA256SUMS
-        run: cd dist && sha256sum -- *.whl *.tar.gz > SHA256SUMS
+          path: .
       - name: Create GitHub release
+        # Attaches the built files and the SHA256SUMS that the build job wrote.
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md for details."
+        run: |
+          (cd dist && sha256sum --strict -c ../SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md for details."
 
   verify:
     # Checks after the upload: PyPI and the GitHub release hold the built files, and
@@ -172,27 +188,41 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
-          path: dist/
-      - name: Check PyPI, the GitHub release and the attestations
-        env:
-          GH_TOKEN: ${{ github.token }}
+          path: .
+      - name: Check the built files against SHA256SUMS
+        run: |
+          (cd dist && sha256sum --strict -c ../SHA256SUMS)
+          sort SHA256SUMS > built.txt
+          cat built.txt
+      - name: Check PyPI lists the built files
+        # PyPI can take a while to list a new release. Only a built file that PyPI does not
+        # list yet is a reason to wait: 10 tries, at most 60 seconds each. A listed file
+        # with another digest, or a listed file that was not built, fails at once.
         run: |
           version="${GITHUB_REF_NAME#v}"
           project=cja-audit-log-monitor
-          (cd dist && sha256sum -- *.whl *.tar.gz) | sort > built.txt
-          cat built.txt
-          # PyPI can take a while to list a new release: wait until it lists every
-          # built file with the same digest. 10 tries, at most 60 seconds each.
           rm -f pypi.txt
-          for _ in $(seq 10); do
+          for try in $(seq 10); do
             if curl -fsS --max-time 30 "https://pypi.org/pypi/$project/$version/json" -o pypi.json; then
               python3 -c "import json; [print(u['digests']['sha256'] + '  ' + u['filename']) for u in json.load(open('pypi.json'))['urls']]" | sort > pypi.txt
+              wrong=$(comm -13 built.txt pypi.txt)
+              if [ -n "$wrong" ]; then
+                echo "PyPI lists a file that was not built, or a built file with another digest:"
+                echo "$wrong"
+                exit 1
+              fi
               if cmp -s built.txt pypi.txt; then break; fi
+              echo "PyPI does not list every built file yet"
             fi
-            sleep 30
+            if [ "$try" -lt 10 ]; then sleep 30; fi
           done
           diff built.txt pypi.txt
-          # 5 tries, at most 140 seconds each.
+      - name: Check the GitHub release
+        # The release exists once github-release passed, so only a failed download is
+        # tried again: 5 tries, at most 140 seconds each. Any difference fails at once.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           for _ in $(seq 5); do
             rm -rf published
             if timeout 120 gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir published; then
@@ -205,7 +235,13 @@ jobs:
           { echo SHA256SUMS; cut -d' ' -f3 built.txt; } | sort > expected.txt
           diff expected.txt assets.txt
           sort published/SHA256SUMS | diff built.txt -
-          # For each file, 5 tries, at most 50 seconds each.
+          cmp SHA256SUMS published/SHA256SUMS
+      - name: Check the PyPI attestations
+        # A provenance that PyPI does not serve yet is tried again: for each file, 5 tries,
+        # at most 50 seconds each. A provenance with no attestation fails at once.
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          project=cja-audit-log-monitor
           while read -r _ file; do
             rm -f provenance.json
             for _ in $(seq 5); do

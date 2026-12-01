@@ -94,10 +94,10 @@ The tag push is the release decision. It publishes to PyPI with no further appro
 - It runs the CI jobs of `ci.yml` on the tagged commit: ruff and the tests on each Python version, the lowest and the newest dependencies, and a build. It stops when the repository is private, because `ci.yml` then skips its jobs.
 - It checks that the tag is `v` plus the version in `pyproject.toml`, and that the tag is a signed, annotated tag on the tagged commit whose signature GitHub has verified. A lightweight tag or an unsigned tag stops the release.
 - It checks that the tagged commit is on `main`, and that `CHANGELOG.md` has a section for the version.
-- It builds the wheel and the sdist once. It installs the wheel into a new environment and checks `--version` and `--help`, which make no call to Adobe.
-- It uploads those files to PyPI through trusted publishing, with no stored token. The upload job uses the `pypi` environment, which has no required reviewer. It runs only when every job before it passed.
-- It creates the GitHub release with the same files and a `SHA256SUMS` file with their checksums.
-- It checks that PyPI and the GitHub release hold the built files, that `SHA256SUMS` matches them, and that PyPI has a publish attestation for each file.
+- It builds the wheel and the sdist once, and right after the build it writes a `SHA256SUMS` file with their checksums. The file is kept outside `dist/` and travels in the `dist` artifact next to the built files. The job then installs the wheel into a new environment and checks `--version` and `--help`, which make no call to Adobe.
+- It checks the downloaded files against `SHA256SUMS` with `sha256sum -c`, and checks that `dist/` holds no other file. Only then does it upload those files to PyPI through trusted publishing, with no stored token. `SHA256SUMS` is not uploaded to PyPI. The upload job uses the `pypi` environment, which has no required reviewer. It runs only when every job before it passed.
+- It creates the GitHub release with the same files and the same `SHA256SUMS` that the build wrote.
+- It checks that PyPI and the GitHub release hold the built files, that the `SHA256SUMS` of the release is the one the build wrote, and that PyPI has a publish attestation for each file. It tries again while PyPI does not list a built file yet. It fails at once when PyPI lists a file with another digest or a file that was not built.
 
 `tests/test_release_workflow.py` checks these steps in the workflow file.
 
@@ -105,11 +105,11 @@ The tag push is the release decision. It publishes to PyPI with no further appro
 
 Once the `publish` job has passed, the version is on PyPI, and PyPI never takes the same file name twice. Do not use **Re-run all jobs** then. It would build the package again and run `publish` again, and that upload fails because the files are already there. The new sdist would also have other digests than the published one.
 
-Use **Re-run failed jobs** in the Actions tab instead. It runs only the jobs that failed and the jobs after them, with the files that the first `build` job made.
+Use **Re-run failed jobs** in the Actions tab instead. It runs only the jobs that failed and the jobs after them, with the files and the `SHA256SUMS` that the first `build` job made.
 
 - If `github-release` failed before it created the release, a rerun of the failed jobs creates the release and then runs `verify`.
-- If `github-release` failed after it created the release, its rerun fails, because the release exists. Then compare the assets of the release with the `dist` artifact of the run, add any missing file with `gh release upload v<version> <file>`, and run the commands of the `verify` job by hand.
-- If only `verify` failed, a rerun of the failed jobs runs `verify` again. Read its log first. A wrong digest is a real fault, and a rerun does not fix it.
+- If `github-release` failed after it created the release, its rerun fails, because the release exists. Then compare the assets of the release with the `dist` artifact of the run, which holds the built files and `SHA256SUMS`. Add any missing file from that artifact with `gh release upload v<version> <file>`. Do not write a new `SHA256SUMS`, because `verify` compares the one on the release with the one in the artifact. Then run the commands of the `verify` job by hand.
+- If only `verify` failed, a rerun of the failed jobs runs `verify` again. Read its log first. `verify` fails at once on a wrong digest or on a file that was not built. That is a real fault, and a rerun does not fix it. A rerun helps only when PyPI or GitHub was slow and a file was not there yet.
 - If `publish` failed after PyPI took one of the two files, stop and look at PyPI before you do anything else.
 
 No release of this repository has needed this recovery yet, so none of these steps has been used in a real release.
