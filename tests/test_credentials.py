@@ -1132,8 +1132,9 @@ class TestVariableNameCase:
         assert_shape(document, "config-check-v1")
         assert [notice["code"] for notice in document["notices"]] == ["variable_name_case"]
         assert "'Secret'" in document["notices"][0]["message"]
-        # The log line goes to stderr, where the CLI prints every warning.
+        # The log record stays for the TUI. The CLI prints it as one Notice line on stderr.
         assert len(notice_lines(caplog)) == 1
+        assert len(notice_stderr_lines(result.stderr)) == 1
         assert B["secret"] not in result.output
 
     def test_the_tui_shows_the_notice_once(self, caplog) -> None:
@@ -1439,3 +1440,159 @@ class TestErrorLine:
         assert error_lines(capsys.readouterr().err) == [
             "Error [profile_not_found]: profile 'x' was not found"
         ]
+
+
+NOTICE_LINE = re.compile(r"Notice \[([a-z_]+)\]: (\S.*)")
+
+
+def notice_stderr_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if "Notice [" in line]
+
+
+def _notice_run_env(tmp_path) -> dict[str, str]:
+    """A child process with a temporary home and no credential but the ``.env`` here."""
+    import os
+
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k.upper() not in {"COLUMNS", "LINES"}}
+    env.update({"HOME": str(home), "USERPROFILE": str(home), "COLUMNS": "40"})
+    env.update({"PYTHONUNBUFFERED": "1", "NO_COLOR": "1"})
+    return env
+
+
+class TestNoticeLine:
+    """A notice is one line ``Notice [code]: message`` on stderr, with nothing in front.
+
+    The form is the advice in "Lines on stderr" of the credentials standard. The TUI
+    still gets the notice from the log record, and shows it once as a toast.
+    """
+
+    def _expected(self, stderr: str) -> str:
+        (line,) = notice_stderr_lines(stderr)
+        match = NOTICE_LINE.fullmatch(line)
+        assert match is not None, repr(line)
+        assert match.group(1) == "variable_name_case"
+        assert match.group(1) in CODES["notices"]
+        assert all(ch.isprintable() for ch in line), repr(line)
+        return line
+
+    @pytest.mark.parametrize("fmt", ["table", "json"])
+    def test_one_line_with_nothing_in_front_and_no_wrap(self, fmt) -> None:
+        write_dotenv_lines(*lower(A))
+        result = CliRunner().invoke(main, ["cli", "config", "-F", fmt], env={"COLUMNS": "40"})
+        assert result.exit_code == 0, result.output
+        line = self._expected(result.stderr)
+        assert result.stderr == line + "\n"  # nothing else, and not wrapped at 40 columns
+        assert len(line) > 40
+        for secret in (A["secret"], "fake-secret"):
+            assert secret not in result.stderr
+
+    def test_the_line_has_the_message_of_the_config_check(self) -> None:
+        write_dotenv_lines(*upper(A), ("Secret", B))
+        result = CliRunner().invoke(main, ["cli", "config", "-F", "json"])
+        (notice,) = json.loads(result.stdout)["notices"]
+        assert notice_stderr_lines(result.stderr) == [
+            f"Notice [{notice['code']}]: {notice['message']}"
+        ]
+        assert B["secret"] not in result.output
+
+    def test_a_notice_before_an_error_gives_two_clean_lines(self) -> None:
+        write_dotenv_lines(*upper(A), ("secret", None))
+        result = CliRunner().invoke(main, ["cli", "list"], env={"COLUMNS": "40"})
+        assert result.exit_code == 1  # as before
+        lines = result.stderr.splitlines()
+        assert len(lines) == 2, result.stderr
+        assert NOTICE_LINE.fullmatch(lines[0])
+        assert ERROR_LINE.fullmatch(lines[1])
+        assert lines[1].startswith("Error [partial_source]: ")
+
+    def test_quiet_prints_the_notice_as_before(self) -> None:
+        write_dotenv_lines(*lower(A))
+        client = MagicMock()
+        client.__enter__ = MagicMock(return_value=client)
+        client.__exit__ = MagicMock(return_value=False)
+        client.get_all_logs.return_value = []
+        with patch("cja_audit_log_monitor.cli.AuditLogsClient", return_value=client):
+            result = CliRunner().invoke(main, ["cli", "query", "-q"])
+        assert result.exit_code == 0, result.output
+        self._expected(result.stderr)
+
+    def test_once_per_run(self) -> None:
+        write_dotenv_lines(*lower(A))
+        result = CliRunner().invoke(main, ["cli", "config"])
+        self._expected(result.stderr)
+        again = CliRunner().invoke(main, ["cli", "config"])
+        self._expected(again.stderr)  # a new run shows it again, once
+
+    def test_the_log_record_stays_for_the_tui(self, caplog) -> None:
+        write_dotenv_lines(*lower(A))
+        load_config()
+        load_config()
+        (line,) = notice_lines(caplog)
+        assert NOTICE_LINE.fullmatch(line)
+
+    def test_the_tui_gets_the_notice_once_and_stderr_gets_the_clean_line(self) -> None:
+        write_dotenv_lines(*lower(A))
+        with (
+            patch("cja_audit_log_monitor.tui.CJAAuditApp") as make_app,
+            patch.object(cli, "exit_without_waiting_for_workers"),
+        ):
+            make_app.return_value.return_code = 0
+            result = CliRunner().invoke(main, [], env={"COLUMNS": "40"})
+        assert result.exit_code == 0, result.output
+        line = self._expected(result.stderr)
+        assert result.stderr == line + "\n"
+        kept = make_app.call_args.kwargs["startup_warnings"]
+        # The toast has the same text as the line, as before.
+        assert [text for text, _ in kept if "Notice [" in text] == [line]
+
+    def test_a_live_tui_shows_a_new_notice_once(self) -> None:
+        from cja_audit_log_monitor.tui import log_toasts
+
+        app = MagicMock()
+        handler = log_toasts.install(app)
+        handler.ready = True  # as flush_pending leaves it, on this thread
+        try:
+            write_dotenv_lines(*lower(A))
+            load_config()
+            load_config()
+        finally:
+            log_toasts.uninstall(handler)
+        texts = [c.args[0] for c in app.notify.call_args_list if "Notice [" in c.args[0]]
+        assert len(texts) == 1
+        assert NOTICE_LINE.fullmatch(texts[0])
+
+    @pytest.mark.parametrize("args", [["cli", "config"], ["cli", "config", "-F", "json"]])
+    def test_a_real_process_prints_only_the_clean_line(self, tmp_path, args) -> None:
+        """In a real process, logging is set up and Rich's log handler is on stderr."""
+        import subprocess
+
+        from .fakeapi import command
+
+        work = tmp_path / "work"
+        work.mkdir()
+        dotenv = work / ".env"
+        dotenv.write_text("".join(f"{name}={value}\n" for name, value in A.items()))
+        dotenv.chmod(0o600)
+        result = subprocess.run(
+            [*command(), *args],
+            env=_notice_run_env(tmp_path),
+            cwd=work,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        line = self._expected(result.stderr)
+        assert result.stderr == line + "\n"  # no WARNING in front, not wrapped
+        assert "WARNING" not in result.stderr
+        assert A["secret"] not in result.stderr + result.stdout
+
+    def test_rich_log_handler_leaves_out_a_notice_and_keeps_a_warning(self, caplog) -> None:
+        write_dotenv_lines(*lower(A))
+        load_config()
+        (notice,) = [r for r in caplog.records if "Notice [" in r.getMessage()]
+        warning = logging.LogRecord("cja_audit_log_monitor", logging.WARNING, "", 0, "x", (), None)
+        assert cli._not_a_notice(notice) is False
+        assert cli._not_a_notice(warning) is True
