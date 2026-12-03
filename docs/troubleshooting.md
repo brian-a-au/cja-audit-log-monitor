@@ -16,7 +16,8 @@ After you change permissions in the Admin Console, wait 5 to 10 minutes before y
 
 Each CLI error prints one line to stderr and exits 1. The line starts with the kind of error:
 
-- `Configuration error:` means the config file or a setting is wrong. The message names the setting, and the file or `environment or .env`, depending on where the bad value came from. It does not show the value, so it never shows a secret.
+- `Error [code]:` means the tool could not find a credential it can use. The code says why, e.g. `no_credential`, `partial_source`, `profile_not_found` or `file_unreadable`, and the message names the source or the file. It never shows the secret.
+- `Configuration error:` means a setting is wrong. The message names the setting, and the file or `environment or .env`, depending on where the bad value came from. It does not show the value, so it never shows a secret.
 - `Authentication error:` means login failed. See [OAuth errors](#oauth-errors).
 - `Network error: could not reach <host>` means the tool could not reach that Adobe host, to log in or to call the API. Check your network connection.
 - `API error:` means Adobe returned an error. The message gives the status code. For a 403, it also says to check the product profile.
@@ -48,7 +49,7 @@ When a view can't load data, it shows one of these messages with the error from 
 
 The header shows `disconnected` after a login or network failure in any view. It shows `connected` again after the next successful load.
 
-If the config file has an error, or a path you gave with `-c` or `CJA_CONFIG_PATH` does not exist, the TUI does not open. It prints one line that starts with `Configuration error:` and names the file and the problem. Fix the file and start the TUI again. If the file breaks while the TUI is open, **reload settings** in the config view keeps the settings it has and says why.
+If the config file has an error, or a path you gave with `-c` or `CJA_CONFIG_PATH` does not exist, the TUI does not open. It prints one line that names the file and the problem. The line starts with `Error [file_unreadable]:` when the file cannot be read, and with `Configuration error:` when a setting in it is wrong. Fix the file and start the TUI again. If the file breaks while the TUI is open, **reload settings** in the config view keeps the settings it has and says why.
 
 The TUI has no log file, and `-v` does not change what it shows. Warnings that the CLI prints on stderr, e.g. about unknown settings, file permissions or failed deliveries, appear as toasts in the TUI.
 

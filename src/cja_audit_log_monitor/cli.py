@@ -43,6 +43,7 @@ from .credentials import (
     CredentialError,
     CredentialReport,
     Source,
+    first_time,
     forget_shown,
     mask_client_id,
     mask_secret,
@@ -133,6 +134,21 @@ def emit_json(data: Any, compact: bool = False) -> None:
         click.echo(json.dumps(data, indent=2, default=str))
 
 
+def print_error_line(code: str, message: str) -> None:
+    """Print ``Error [code]: message`` on stderr for an error that stops the credential lookup.
+
+    This is the form that "Lines on stderr" of the credentials standard gives, so a tool
+    that runs this one as a child process can find the line. ``code`` is an error code of
+    the standard. The line shows once per run, like a notice. It is one line: line breaks
+    and other control characters in the message are replaced. The message never holds
+    the secret.
+    """
+    if not first_time(f"error:{code}:{message}"):
+        return
+    text = literal(message.replace("\r", " ").replace("\n", " "))
+    err_console.print(f"[red]Error \\[{code}]:[/red] {text}", soft_wrap=True)
+
+
 def handle_cli_errors(func: Callable[P, R]) -> Callable[P, R]:
     """Report expected failures on stderr and exit 1.
 
@@ -157,10 +173,16 @@ def handle_cli_errors(func: Callable[P, R]) -> Callable[P, R]:
             except (OSError, ValueError):  # stdout has no real fd (e.g. under test)
                 pass
             sys.exit(1)
+        except CredentialError as e:
+            print_error_line(e.code, str(e))
+            sys.exit(1)
         except ConfigError as e:
             label = "Configuration error"
             error: Exception = e
         except AuthenticationError as e:
+            if e.code == "no_credential":
+                print_error_line(e.code, NO_CREDENTIAL)
+                sys.exit(1)
             label = "Network error" if e.network else "Authentication error"
             error = e
         except APIError as e:
@@ -443,6 +465,9 @@ def run_tui(config_path: Path | None, profile: str | None = None) -> None:
         # A warning logged here is on stderr, which the TUI then covers: keep it for a toast.
         with log_toasts.collect() as warnings:
             settings, _ = load_config_with_report(config_path, profile=profile)
+    except CredentialError as e:
+        print_error_line(e.code, str(e))
+        sys.exit(1)
     except ConfigError as e:
         err_console.print(f"[red]Configuration error:[/red] {literal(str(e))}", soft_wrap=True)
         sys.exit(1)
@@ -1234,12 +1259,16 @@ def config(ctx: click.Context, output_format: str) -> None:
         if output_format != "json":
             raise
         emit_json((e.report or CredentialReport(error=e)).as_json(__version__))
+        if isinstance(e, CredentialError):
+            print_error_line(e.code, str(e))
         sys.exit(1)
 
     # The exit code is 1 whenever the JSON document says "ok": false, in both formats.
     ready = not report.problems()
     if output_format == "json":
         emit_json(report.as_json(__version__))
+        for problem in report.problems():
+            print_error_line(problem["code"], problem["message"])
         if not ready:
             sys.exit(1)
         return
@@ -1270,7 +1299,7 @@ def config(ctx: click.Context, output_format: str) -> None:
             )
     console.print(f"Alert rules: {len(settings.alert_rules)}")
     for problem in report.problems():
-        err_console.print(f"[yellow]{literal(problem['message'])}[/yellow]", soft_wrap=True)
+        print_error_line(problem["code"], problem["message"])
     if not ready:
         sys.exit(1)
 

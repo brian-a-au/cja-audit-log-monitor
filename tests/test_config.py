@@ -623,8 +623,9 @@ class TestNamedConfigFileMustExist:
         assert result.exit_code == 1
         make_app.assert_not_called()
         assert result.stdout == ""
-        line = result.stderr.replace("\n", "")
-        assert line == f"Configuration error: {missing}: does not exist (given with -c)"
+        assert result.stderr == (
+            f"Error [file_unreadable]: {missing}: does not exist (given with -c)\n"
+        )
 
     def test_init_still_creates_a_file_that_does_not_exist(self, tmp_path) -> None:
         from click.testing import CliRunner
