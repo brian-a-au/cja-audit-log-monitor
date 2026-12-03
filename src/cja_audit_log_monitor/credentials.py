@@ -120,6 +120,33 @@ def _warn_once(key: str, message: str, *args: Any) -> None:
         logger.warning(message, *args)
 
 
+# The log record of a notice holds its code and message under these names. The CLI
+# prints such a record as one ``Notice [code]: message`` line, not as a log line.
+NOTICE_CODE = "notice_code"
+NOTICE_MESSAGE = "notice_message"
+
+
+def _notice_once(notice: dict[str, Any]) -> None:
+    """Log ``notice``, unless this run already logged it.
+
+    The record's text is ``Notice [code]: message``, so the TUI shows it as a toast, as
+    it shows a warning. The record also holds the code and the message, so the CLI can
+    print it on stderr in the form of the credentials standard.
+    """
+    if first_time(f"notice:{notice['message']}"):
+        logger.warning(
+            "Notice [%s]: %s",
+            notice["code"],
+            notice["message"],
+            extra={NOTICE_CODE: notice["code"], NOTICE_MESSAGE: notice["message"]},
+        )
+
+
+def is_notice(record: logging.LogRecord) -> bool:
+    """True when ``record`` is a notice from ``_notice_once``."""
+    return hasattr(record, NOTICE_CODE)
+
+
 def mask_client_id(client_id: str) -> str:
     """The first 4 and last 4 characters around ``****``; 8 or fewer shows as ``****``."""
     if not client_id:
@@ -508,7 +535,7 @@ def resolve_credential(
         report.sources, notice = _find_sources(profile, config_data, config_path, config_is_flag)
         if notice is not None:
             report.notices.append(notice)
-            _warn_once(f"notice:{notice['message']}", "Notice [%s]: %s", *notice.values())
+            _notice_once(notice)
         if report.sources:
             first = report.sources[0]
             for source in report.sources[1:]:

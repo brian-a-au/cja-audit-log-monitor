@@ -37,6 +37,8 @@ from .config import (
 )
 from .credentials import (
     NO_CREDENTIAL,
+    NOTICE_CODE,
+    NOTICE_MESSAGE,
     PRODUCT,
     SPEC,
     TOOL,
@@ -45,6 +47,7 @@ from .credentials import (
     Source,
     first_time,
     forget_shown,
+    is_notice,
     mask_client_id,
     mask_secret,
 )
@@ -147,6 +150,37 @@ def print_error_line(code: str, message: str) -> None:
         return
     text = literal(message.replace("\r", " ").replace("\n", " "))
     err_console.print(f"[red]Error \\[{code}]:[/red] {text}", soft_wrap=True)
+
+
+def print_notice_line(code: str, message: str) -> None:
+    """Print ``Notice [code]: message`` on stderr, in the form of ``print_error_line``.
+
+    The credential lookup logs each notice once per run, and ``NoticeLineHandler`` calls
+    this for that record. It is one line, with nothing in front and no wrap: line breaks
+    and other control characters in the message are replaced.
+    """
+    text = literal(message.replace("\r", " ").replace("\n", " "))
+    err_console.print(f"[yellow]Notice \\[{code}]:[/yellow] {text}", soft_wrap=True)
+
+
+class NoticeLineHandler(logging.Handler):
+    """Print each notice record of the package logger as one ``Notice [code]: message`` line.
+
+    The notice stays a log record, because the TUI shows the package's log records as
+    toasts. Rich's log handler on stderr leaves notice records out (see ``setup_logging``),
+    so this line is the only one that a notice gives on stderr.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if is_notice(record):
+            print_notice_line(getattr(record, NOTICE_CODE), getattr(record, NOTICE_MESSAGE))
+
+
+_notice_lines = NoticeLineHandler()
+
+
+def _not_a_notice(record: logging.LogRecord) -> bool:
+    return not is_notice(record)
 
 
 def handle_cli_errors(func: Callable[P, R]) -> Callable[P, R]:
@@ -297,11 +331,13 @@ def setup_logging(verbose: bool) -> None:
     # httpcore's debug lines dump raw headers (a redirect target can hold a webhook
     # secret) and fill the screen; -v is for this tool's own lines.
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    logging.basicConfig(
-        level=level,
-        format="%(message)s",
-        handlers=[RichHandler(console=err_console, show_time=False, show_path=False)],
-    )
+    # A notice is printed by NoticeLineHandler as one line, so Rich's handler leaves it out.
+    rich_handler = RichHandler(console=err_console, show_time=False, show_path=False)
+    rich_handler.addFilter(_not_a_notice)
+    logging.basicConfig(level=level, format="%(message)s", handlers=[rich_handler])
+    package_logger = logging.getLogger(__package__)
+    if _notice_lines not in package_logger.handlers:
+        package_logger.addHandler(_notice_lines)
 
 
 def load_settings(config_path: Path | None = None) -> tuple[CJASettings, CredentialReport]:
