@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -482,7 +483,7 @@ class TestConfigCommand:
         result = CliRunner().invoke(main, ["--profile", "missing", "cli", "config"])
         assert result.exit_code == 1
         assert result.stdout == ""
-        assert "Configuration error: profile 'missing' was not found" in result.stderr
+        assert "Error [profile_not_found]: profile 'missing' was not found" in result.stderr
 
     def test_json_has_the_shared_shape(self, monkeypatch) -> None:
         set_env(monkeypatch, A)
@@ -619,7 +620,7 @@ class TestConfigCommand:
         text = CliRunner().invoke(main, [*flags, "cli", "config"])
         assert text.exit_code == 1
         assert text.stdout == ""
-        assert text.stderr.replace("\n", "").startswith(f"Configuration error: {path}: {problem}")
+        assert text.stderr.startswith(f"Error [file_unreadable]: {path}: {problem}")
 
 
 def _token(httpx_mock) -> None:
@@ -907,20 +908,18 @@ class TestVerifyCommand:
         result = CliRunner().invoke(main, ["cli", "verify", "-F", fmt])
         assert result.exit_code == 1
         assert result.stdout == ""
-        assert "Configuration error: No credential was found." in result.stderr
+        assert "Error [no_credential]: No credential was found." in result.stderr
 
     def test_other_commands_say_how_to_give_a_credential(self) -> None:
         result = CliRunner().invoke(main, ["cli", "list"])
         assert result.exit_code == 1
-        assert "Authentication error: OAuth not configured. No credential was found." in (
-            result.stderr
-        )
+        assert result.stderr == f"Error [no_credential]: {NO_CREDENTIAL}\n"
 
     def test_a_partial_source_stops_every_command(self, monkeypatch) -> None:
         set_env(monkeypatch, {k: v for k, v in A.items() if k != "scopes"})
         result = CliRunner().invoke(main, ["cli", "list"])
         assert result.exit_code == 1
-        assert "Configuration error: environment variables:" in result.stderr
+        assert "Error [partial_source]: environment variables:" in result.stderr
         assert "Missing: SCOPES." in result.stderr
 
 
@@ -933,14 +932,14 @@ class TestTui:
             result = CliRunner().invoke(main, [])
         assert result.exit_code == 1
         make_app.assert_not_called()
-        assert f"Configuration error: {path}: not valid YAML" in result.stderr.replace("\n", "")
+        assert f"Error [file_unreadable]: {path}: not valid YAML" in result.stderr
 
     def test_the_tui_does_not_open_on_a_lookup_error(self) -> None:
         with patch("cja_audit_log_monitor.tui.CJAAuditApp") as make_app:
             result = CliRunner().invoke(main, ["--profile", "missing", "tui"])
         assert result.exit_code == 1
         make_app.assert_not_called()
-        assert "Configuration error: profile 'missing' was not found" in result.stderr
+        assert "Error [profile_not_found]: profile 'missing' was not found" in result.stderr
 
     def test_the_tui_gets_the_profile_and_the_loaded_settings(self) -> None:
         write_profile("prod", A)
@@ -1292,3 +1291,151 @@ class TestTheNoticeNamesOnlyTheNamesThatChangeTheResult:
         with pytest.raises(CredentialError):
             load_config()
         assert notice_lines(caplog) == []
+
+
+CODES = json.loads((Path(__file__).parent / "standard_cases" / "codes-v1.json").read_text())
+ERROR_LINE = re.compile(r"Error \[([a-z_]+)\]: (\S.*)")
+
+
+def error_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if line.startswith("Error [")]
+
+
+def _missing_profile(tmp_path, monkeypatch) -> list[str]:
+    return ["--profile", "missing", "cli", "list"]
+
+
+def _bad_profile_name(tmp_path, monkeypatch) -> list[str]:
+    return ["--profile", "bad\x1b[31mname\x07", "cli", "list"]
+
+
+def _profile_and_config(tmp_path, monkeypatch) -> list[str]:
+    write_profile("prod", A)
+    return ["--profile", "prod", "-c", str(write_config(tmp_path / "c.json", B)), "cli", "list"]
+
+
+def _partial_environment(tmp_path, monkeypatch) -> list[str]:
+    set_env(monkeypatch, {k: v for k, v in A.items() if k != "scopes"})
+    return ["cli", "list"]
+
+
+def _missing_config_file(tmp_path, monkeypatch) -> list[str]:
+    return ["-c", str(tmp_path / "missing\x1b]0;title\x07\n.yaml"), "cli", "list"]
+
+
+def _broken_profile(tmp_path, monkeypatch) -> list[str]:
+    write_profile("prod", '{"secret": "' + A["secret"] + '", ')
+    return ["--profile", "prod", "cli", "list"]
+
+
+def _no_credential(tmp_path, monkeypatch) -> list[str]:
+    return ["cli", "list"]
+
+
+def _no_credential_verify(tmp_path, monkeypatch) -> list[str]:
+    return ["cli", "verify", "-F", "json"]
+
+
+def _no_credential_config(tmp_path, monkeypatch) -> list[str]:
+    return ["cli", "config"]
+
+
+def _partial_config_json(tmp_path, monkeypatch) -> list[str]:
+    set_env(monkeypatch, {k: v for k, v in A.items() if k != "org_id"})
+    return ["cli", "config", "-F", "json"]
+
+
+def _no_credential_config_json(tmp_path, monkeypatch) -> list[str]:
+    return ["cli", "config", "-F", "json"]
+
+
+def _tui_missing_profile(tmp_path, monkeypatch) -> list[str]:
+    return ["--profile", "missing"]
+
+
+ERROR_CASES = [
+    (_missing_profile, "profile_not_found"),
+    (_bad_profile_name, "invalid_profile_name"),
+    (_profile_and_config, "profile_and_config_both_given"),
+    (_partial_environment, "partial_source"),
+    (_missing_config_file, "file_unreadable"),
+    (_broken_profile, "file_unreadable"),
+    (_no_credential, "no_credential"),
+    (_no_credential_verify, "no_credential"),
+    (_no_credential_config, "no_credential"),
+    (_partial_config_json, "partial_source"),
+    (_no_credential_config_json, "no_credential"),
+    (_tui_missing_profile, "profile_not_found"),
+]
+
+
+class TestErrorLine:
+    """A lookup error that stops the run is one line ``Error [code]: message`` on stderr.
+
+    The form is the advice in "Lines on stderr" of the credentials standard. A tool that
+    runs this one as a child process and hides its stderr looks for lines with this start.
+    """
+
+    @pytest.mark.parametrize(
+        ("setup", "code"), ERROR_CASES, ids=[f"{s.__name__[1:]}" for s, _ in ERROR_CASES]
+    )
+    def test_one_line_with_the_code(self, setup, code, tmp_path, monkeypatch) -> None:
+        args = setup(tmp_path, monkeypatch)
+        with patch("cja_audit_log_monitor.tui.CJAAuditApp") as make_app:
+            # Narrow, so a line that wraps would show as two lines.
+            result = CliRunner().invoke(main, args, env={"COLUMNS": "40"})
+        make_app.assert_not_called()
+        assert result.exit_code == 1  # as before
+        lines = error_lines(result.stderr)
+        assert len(lines) == 1, result.stderr
+        assert result.stderr == lines[0] + "\n"  # nothing else, and not wrapped
+        match = ERROR_LINE.fullmatch(lines[0])
+        assert match is not None, lines[0]
+        assert match.group(1) == code
+        assert code in CODES["errors"]
+        assert "Configuration error" not in result.stderr
+        assert "Authentication error" not in result.stderr
+        assert all(ch.isprintable() for ch in lines[0]), repr(lines[0])
+        for secret in (A["secret"], B["secret"]):
+            assert secret not in result.output
+            assert "fake-secret" not in lines[0]
+
+    @pytest.mark.parametrize("setup", [_partial_config_json, _no_credential_config_json])
+    def test_json_on_stdout_is_unchanged(self, setup, tmp_path, monkeypatch) -> None:
+        result = CliRunner().invoke(main, setup(tmp_path, monkeypatch))
+        document = json.loads(result.stdout)
+        assert_shape(document, "config-check-v1")
+        (problem,) = document["problems"]
+        (line,) = error_lines(result.stderr)
+        assert line == f"Error [{problem['code']}]: {problem['message']}"
+
+    def test_the_message_is_the_one_the_config_check_gives(self) -> None:
+        result = CliRunner().invoke(main, ["cli", "list"])
+        assert error_lines(result.stderr) == [f"Error [no_credential]: {NO_CREDENTIAL}"]
+
+    def test_a_setting_that_is_not_valid_keeps_its_own_line(self, monkeypatch) -> None:
+        """invalid_setting is a code of this tool, not of the standard: no error line."""
+        set_env(monkeypatch, A)
+        monkeypatch.setenv("MONITOR_INTERVAL", "abc")
+        result = CliRunner().invoke(main, ["cli", "list"])
+        assert result.exit_code == 1
+        assert error_lines(result.stderr) == []
+        assert result.stderr.startswith("Configuration error: ")
+
+    def test_the_tui_keeps_its_own_line_for_a_setting_that_is_not_valid(self, monkeypatch) -> None:
+        set_env(monkeypatch, A)
+        monkeypatch.setenv("MONITOR_INTERVAL", "abc")
+        with patch("cja_audit_log_monitor.tui.CJAAuditApp") as make_app:
+            result = CliRunner().invoke(main, [])
+        assert result.exit_code == 1
+        make_app.assert_not_called()
+        assert error_lines(result.stderr) == []
+        assert result.stderr.startswith("Configuration error: ")
+
+    def test_once_per_run(self, capsys) -> None:
+        error = CredentialError("profile_not_found", "profile 'x' was not found")
+        cli.print_error_line(error.code, str(error))
+        cli.print_error_line(error.code, str(error))
+        assert error_lines(capsys.readouterr().err) == [
+            "Error [profile_not_found]: profile 'x' was not found"
+        ]

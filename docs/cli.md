@@ -87,6 +87,8 @@ Output works with any stdout encoding. If the console cannot show a character, i
 
 Each error prints one line to stderr that starts with its kind, e.g. `Configuration error:` or `API error:`. The one exception is `verify`, which prints its failures on stdout as described above. Some messages say more:
 
+- An error that stops the credential lookup prints one line in the form `Error [code]: message`, e.g. `Error [partial_source]: environment variables: only some of the four credential fields are set. Missing: SCOPES. One source must give all four.` The code is one of the error codes of the Adobe credentials standard: `no_credential`, `partial_source`, `profile_not_found`, `file_unreadable`, `invalid_profile_name` or `profile_and_config_both_given`. The message never shows the secret. The line shows once per run, in the CLI and when the TUI does not open, and also with `-F json`, where the JSON stays on stdout. A tool that runs this one as a child process and hides its stderr can find this line and show it. A notice has the same form with `Notice`, e.g. `Notice [variable_name_case]: ...`.
+
 - A 403 response adds a hint to check that the service account is in a product profile with CJA access in the Admin Console.
 - When the tool cannot reach Adobe, to log in or to call the API, the line reads `Network error: could not reach <host>`.
 - A login failure in `verify` reads `Authentication failed:` and the reason.
@@ -448,7 +450,7 @@ See [Alert Rules](alert-rules.md) for how to write rules.
   - `file_unreadable` means that a file the tool reads for the credential cannot be used. This is a `-c` file or a `CJA_CONFIG_PATH` file that does not exist, a `-c` file or the default config file that is a folder, and a profile, a `-c` file or the default config file that cannot be read, is not valid YAML or JSON, or does not hold one mapping of settings. A profile whose `config.json` is a folder gives `profile_not_found`, as a profile that does not exist does. The message names the file and the problem. The tool then does not look in a lower source, and `sources` is empty.
 - `notices` lists what a later release will do differently. Each one has a `code` and a `message`. The only code is `variable_name_case`. It means that a variable name in the environment or in `.env` that is not in upper case, e.g. `secret`, gave a credential field or replaced one, and that a later release, which reads only `ORG_ID`, `CLIENT_ID`, `SECRET` and `SCOPES`, would find another credential or none. The message names those names and never a value. Every command prints the same notice once on stderr, and the TUI shows it as a toast. The code is in the codes file of the standard.
 
-`cli config` exits 0 only when `ok` is true. It exits 1 when `ok` is false, e.g. when it finds no credential, when a profile does not exist or when a setting is invalid. With `-F json` it still writes the document on stdout before it exits 1. Without `-F json`, a file that cannot be used gives one line on stderr that starts with `Configuration error:`. Every other command, and the TUI, stops with the same line and exits 1, and the TUI does not open.
+`cli config` exits 0 only when `ok` is true. It exits 1 when `ok` is false, e.g. when it finds no credential, when a profile does not exist or when a setting is invalid. With `-F json` it still writes the document on stdout before it exits 1. Without `-F json`, a lookup error gives one line on stderr in the form `Error [code]: message`, e.g. `Error [file_unreadable]: ...` for a file that cannot be used, and an invalid setting gives one line that starts with `Configuration error:`. With `-F json` the same `Error [code]:` line is on stderr too. Every other command, and the TUI, stops with the same line and exits 1, and the TUI does not open.
 
 `cli verify` tests the credential in two steps and reports each one:
 
@@ -477,4 +479,4 @@ A failed step shows a code and what to do about it, e.g. `Sign-in: failed (bad_s
 - `org_id` and `api_url` are the organization and the API address that were tested.
 - `total_logs_available` is the number of logs, when the log fetch worked.
 
-With no credential, `cli verify -F json` writes no JSON. It prints the `Configuration error:` line on stderr and exits 1. The shape of the live test needs the source of the credential, so it cannot describe a run without one.
+With no credential, `cli verify -F json` writes no JSON. It prints the line `Error [no_credential]: ...` on stderr and exits 1. The shape of the live test needs the source of the credential, so it cannot describe a run without one.

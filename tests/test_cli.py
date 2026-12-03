@@ -2957,7 +2957,7 @@ def test_delimited_export_does_not_clobber_a_file_created_during_fetch(
     assert target.read_text() == "someone else"
 
 
-def test_cli_bad_config_is_one_line(bad_config) -> None:
+def test_cli_bad_config_is_one_line(request, bad_config) -> None:
     from .conftest import SECRET_MARK
 
     result = CliRunner().invoke(main, ["-c", str(bad_config), "cli", "list"])
@@ -2965,7 +2965,11 @@ def test_cli_bad_config_is_one_line(bad_config) -> None:
     assert result.exception is None or isinstance(result.exception, SystemExit)
     lines = [line for line in result.stderr.splitlines() if line.strip()]
     assert len(lines) == 1, result.stderr
-    assert lines[0].startswith("Configuration error:")
+    # A file the lookup cannot use stops it: the error line of the credentials standard.
+    # A setting in the environment or .env that is not valid JSON is a code of this tool.
+    setting = request.node.callspec.id in ("env-json", "dotenv-json")
+    start = "Configuration error: " if setting else "Error [file_unreadable]: "
+    assert lines[0].startswith(start)
     assert SECRET_MARK not in result.output
 
 

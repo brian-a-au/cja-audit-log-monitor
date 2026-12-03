@@ -103,7 +103,9 @@ class TokenManager:
                 return self._token.access_token.get_secret_value()  # type: ignore
 
             if not self.settings.is_oauth_configured():
-                raise AuthenticationError(f"OAuth not configured. {NO_CREDENTIAL}")
+                raise AuthenticationError(
+                    f"OAuth not configured. {NO_CREDENTIAL}", code="no_credential"
+                )
 
             token = self._get_oauth_token()
 

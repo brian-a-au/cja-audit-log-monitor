@@ -22,7 +22,7 @@
     },
     {
       "rule": "L2.5",
-      "summary": "With no credential, cli verify -F json writes no JSON. It prints a Configuration error line on stderr and exits 1. The live test shape needs source.kind, so it cannot describe a run with no credential. Version 1 of the standard keeps this as a known fault."
+      "summary": "With no credential, cli verify -F json writes no JSON. It prints the line Error [no_credential] on stderr and exits 1. The live test shape needs source.kind, so it cannot describe a run with no credential. Version 1 of the standard keeps this as a known fault."
     }
   ]
 }

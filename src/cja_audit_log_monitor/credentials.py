@@ -103,15 +103,21 @@ def forget_shown() -> None:
     _shown.clear()
 
 
+def first_time(key: str) -> bool:
+    """True the first time a run asks about ``key``, so a line with this key shows once."""
+    if key in _shown:
+        return False
+    _shown.add(key)
+    return True
+
+
 def _warn_once(key: str, message: str, *args: Any) -> None:
     """Log a warning, unless this run already logged the one with this ``key``.
 
     The TUI reads the files again on a reload, and this keeps the line from coming back.
     """
-    if key in _shown:
-        return
-    _shown.add(key)
-    logger.warning(message, *args)
+    if first_time(key):
+        logger.warning(message, *args)
 
 
 def mask_client_id(client_id: str) -> str:
