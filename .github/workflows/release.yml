@@ -29,7 +29,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0  # the whole history, so the next steps can find main
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Check that CI ran
         # ci.yml skips its jobs in a private repository, and a skipped job counts
         # as passed for the job that calls it. Then no test ran, so stop here.
