@@ -2885,8 +2885,10 @@ class TestExportRobustness:
             dialog.query_one("#export-button").press()
             await app.workers.wait_for_complete()
             assert await _wait_for(
-                lambda: "file exists · press export again to overwrite"
-                in dialog.query_one("#export-status").render().plain,
+                lambda: (
+                    "file exists · press export again to overwrite"
+                    in dialog.query_one("#export-status").render().plain
+                ),
                 pilot,
             )
             assert target.read_text() == "someone else"
@@ -2992,8 +2994,8 @@ class TestStaleLoads:
         page0 = self._page(sample_audit_entry, 0)
         app = _make_app(mock_app_state)
         page1, started, release, delivered = self._slow_failing_page1(app)
-        mock_app_state.client.get_logs.side_effect = (
-            lambda query: page1() if query.page == 1 else page0
+        mock_app_state.client.get_logs.side_effect = lambda query: (
+            page1() if query.page == 1 else page0
         )
         async with app.run_test(size=(140, 40)) as pilot:
             view = await _show_and_load(app, pilot, "l")
@@ -4052,8 +4054,10 @@ class TestConfiguredDefaults:
             await pilot.pause()
             app.query_one("#reload-button", Button).press()
             assert await _wait_for(
-                lambda: mock_app_state.client.get_logs.call_args is not None
-                and mock_app_state.client.get_logs.call_args.args[0].page_size == 20,
+                lambda: (
+                    mock_app_state.client.get_logs.call_args is not None
+                    and mock_app_state.client.get_logs.call_args.args[0].page_size == 20
+                ),
                 pilot,
             )
             assert app._screens["monitor"].query_one("#interval-input", Input).value == "30"
@@ -4651,8 +4655,9 @@ async def test_a_warning_from_a_worker_does_not_wait_for_the_ui_thread(mock_app_
         assert not worker.is_alive(), "the worker's log call waited for the UI thread"
         log.warning("from the UI thread")
         assert await _wait_for(
-            lambda: {"from a worker", "from the UI thread"}
-            <= {n.message for n in app._notifications},
+            lambda: (
+                {"from a worker", "from the UI thread"} <= {n.message for n in app._notifications}
+            ),
             pilot,
         )
 

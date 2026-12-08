@@ -3,7 +3,7 @@
 import logging
 import re
 from datetime import UTC, datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 logger = logging.getLogger(__name__)
 
 
-class ActionType(str, Enum):
+class ActionType(StrEnum):
     """Audit log action types."""
 
     API_REQUEST = "API_REQUEST"
@@ -33,7 +33,7 @@ class ActionType(str, Enum):
     UNSHARE = "UNSHARE"
 
 
-class ComponentType(str, Enum):
+class ComponentType(StrEnum):
     """Audit log component types."""
 
     ANNOTATION = "ANNOTATION"
