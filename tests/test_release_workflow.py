@@ -1209,7 +1209,7 @@ def test_a_failing_sha256sum_stops_the_step_that_writes_the_hash(release, tmp_pa
     script = step["run"]
     result = _bash_step(tmp_path, script, env)
     assert result.returncode != 0
-    assert "sums_sha256=" not in (tmp_path / "out.txt").read_text(encoding="utf-8")
+    assert not (tmp_path / "out.txt").exists()
 
 
 def test_jobs_after_the_build_run_no_uv_pip_or_tool_download(release) -> None:
