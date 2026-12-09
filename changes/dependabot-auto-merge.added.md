@@ -1,1 +1,0 @@
-- A Dependabot pull request that holds only minor or patch updates now merges by itself once every required check passes. A major update still waits for the maintainer.
