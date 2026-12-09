@@ -6,6 +6,7 @@ A change to the rules that keep an update from merging with no person fails here
 
 import hashlib
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -60,6 +61,8 @@ def test_config_schedule_cooldown_and_groups():
     for group in uv["groups"].values():
         assert group["update-types"] == ["minor", "patch"]
     assert list(actions["groups"]) == ["actions-minor-and-patch"]
+    assert actions["groups"]["actions-minor-and-patch"]["patterns"] == ["*"]
+    assert actions["groups"]["actions-minor-and-patch"]["update-types"] == ["minor", "patch"]
     assert uv["commit-message"]["prefix"] == "build"
     assert actions["commit-message"]["prefix"] == "ci"
 
@@ -83,6 +86,8 @@ def test_auto_merge_workflow_runs_after_checks_with_job_level_concurrency():
     trigger = _on(workflow)["workflow_run"]
     assert trigger["branches"] == ["dependabot/uv/**"]
     assert trigger["types"] == ["completed"]
+    names = {_load(p)["name"] for p in ROOT.glob(".github/workflows/*.yml")}
+    assert set(trigger["workflows"]) <= names
     assert set(trigger["workflows"]) == {"dependabot-policy", "CI", "codeql", "dependency-review"}
     assert "concurrency" not in workflow
     job = workflow["jobs"]["review-and-merge"]
@@ -104,14 +109,24 @@ def test_both_workflows_name_the_same_trusted_tools_and_required_checks():
     merge = _run(_load(AUTO_MERGE), "review-and-merge")
     for text in (policy, merge):
         assert '--package "cja-audit-log-monitor"' in text
-        for tool in TRUSTED:
-            assert f'--trusted "{tool}"' in text
+        assert re.findall(r'--trusted "([^"]+)"', text) == TRUSTED
         assert '--required-check "dependabot-policy"' in text
         assert '--required-check "Build package"' in text
         assert '--required-check "Lowest dependency floors"' in text
         assert '--required-check "Newest dependency versions"' in text
         assert '--required-check "dependency-review"' in text
-    assert policy.count("--required-check") == merge.count("--required-check")
+    checks = re.findall(r'--required-check "([^"]+)"', policy)
+    assert checks == re.findall(r'--required-check "([^"]+)"', merge)
+    for name in ("Test (Python 3.11)", "Test (Python 3.14)", "analyze (python, none)"):
+        assert name in checks
+
+
+def test_ci_pins_uv():
+    ci = _load(ROOT / ".github" / "workflows" / "ci.yml")
+    for job in ci["jobs"].values():
+        for step in job["steps"]:
+            if step.get("uses", "").startswith("astral-sh/setup-uv@"):
+                assert step["with"]["version"] == "0.13.6"
 
 
 def test_no_file_installs_the_dev_tools_as_an_extra():

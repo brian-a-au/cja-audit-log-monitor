@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: 0.13.6
           python-version: ${{ matrix.python-version }}
       - name: Install
         run: uv sync
@@ -51,6 +52,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: 0.13.6
           python-version: "3.11"
       - name: Install the lowest allowed versions
         run: |
@@ -72,6 +74,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: 0.13.6
           python-version: "3.14"
       - name: Install the newest allowed versions
         run: |
@@ -92,6 +95,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.6
       - name: Check the version files agree
         run: uv run --no-project python scripts/check_version_sync.py
       - name: Build sdist and wheel
