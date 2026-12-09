@@ -898,7 +898,7 @@ def test_the_check_of_an_upload_job_compares_sha256sums_with_the_hash_of_the_bui
     packages.mkdir(parents=True)
     for name in (WHEEL, SDIST):
         (packages / name).write_text(name, encoding="utf-8")
-    env = {"PATH": "/usr/bin:/bin"}
+    env = {"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(tmp_path / "out.txt")}
     result = _bash_step(tmp_path, _named_step(release, "build", WRITE_SUMS)["run"], env)
     assert result.returncode == 0, result.stderr
     env = _hash_env(tmp_path, None if hash_of == "real" else hash_of)
