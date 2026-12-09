@@ -78,6 +78,9 @@ include = [
 
 [tool.ruff]
 line-length = 100
+# scripts/dependabot_review.py is a copy of the shared script in bau-claude-skills.
+# `sync_dependabot.py --check` guards it, so ruff must not change it.
+extend-exclude = ["scripts/dependabot_review.py"]
 target-version = "py311"
 
 [tool.ruff.lint]
