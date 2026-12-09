@@ -85,7 +85,8 @@ def test_the_httpx_ignore_lasts_only_while_pytest_httpx_needs_httpx_0_28():
         for r in requires("pytest-httpx") or []
         if Requirement(r).name == "httpx"
     ]
-    accepts_0_29 = bool(specifiers) and all(s.contains("0.29.0") for s in specifiers)
+    # With no httpx requirement left, pytest-httpx accepts every httpx.
+    accepts_0_29 = all(s.contains("0.29.0") for s in specifiers)
     uv = {u["package-ecosystem"]: u for u in _load(CONFIG)["updates"]}["uv"]
     if accepts_0_29:
         assert "ignore" not in uv, (
