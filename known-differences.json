@@ -1,7 +1,7 @@
 {
   "spec": "adobe-credentials/v1",
   "tool": "cja-audit-log-monitor",
-  "tool_version": "0.1.7",
+  "tool_version": "0.1.8",
   "not_applicable": [
     {
       "rule": "L1.1",

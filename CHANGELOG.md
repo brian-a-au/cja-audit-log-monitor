@@ -4,6 +4,27 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-09
+
+### Added
+
+- Dependabot now checks the Python packages in `uv.lock` and the GitHub Actions once a week, and opens a pull request for each update. A new `dependency-review` workflow fails a pull request that adds a dependency with a known vulnerability of moderate severity or higher.
+- The release workflow has two more checks before the upload. `scripts/check_version_sync.py` checks that `known-differences.json` and `uv.lock` state the version of `pyproject.toml`, and names each file that differs with both values. `scripts/check_pypi_readme_links.py` checks that the README inside the built wheel and sdist has no relative link and no relative image, because those are broken on PyPI. Every target must be an anchor in the page or an absolute `https`, `http` or `mailto` URL. It reads the Markdown with a CommonMark parser, `markdown-it-py`, which is now in the `dev` extra, and makes no network call. `scripts/ci.sh` and the CI workflow run both checks on every pull request too. The README has no relative link today, so it did not change. Nothing in the tool changes.
+
+### Changed
+
+- An error that stops the credential lookup is now one line on stderr in the form `Error [code]: message`, e.g. `Error [partial_source]: environment variables: only some of the four credential fields are set. Missing: SCOPES. One source must give all four.` Before, the line started with `Configuration error:`, and with no credential at all most commands printed `Authentication error: OAuth not configured.` The code is one of the error codes of the Adobe credentials standard: `no_credential`, `partial_source`, `profile_not_found`, `file_unreadable`, `invalid_profile_name` or `profile_and_config_both_given`. The line shows once per run. `cli config -F json` also prints it on stderr, and the JSON on stdout does not change. The message never shows the secret. A setting that is not valid still gives a `Configuration error:` line, because its code belongs to this tool. The exit codes do not change, and the tool uses the same credential as before. This is the form that the standard advises in its section "Lines on stderr", so a tool that runs this one as a child process can show why the lookup failed.
+- Dependabot no longer proposes `httpx` 0.29 or later. `pytest-httpx` accepts only `httpx` 0.28, so that update could not resolve and failed the weekly Dependabot run. Patch releases of `httpx` 0.28 still come. A test says when to remove this rule, once the locked `pytest-httpx` accepts `httpx` 0.29.
+- Dependabot now merges the weekly minor and patch updates of `ruff`, `pytest`, `pytest-cov`, `pytest-xdist` and `hypothesis` with no person, after every required check passes and a review script confirms the lockfile change. The owner merges every other update. The development tools are now a dependency group in `pyproject.toml`, so `uv sync` installs them and `--extra dev` is no longer needed.
+- A credential notice is now one line on stderr in the form `Notice [code]: message`, e.g. `Notice [variable_name_case]: These variable names are not in upper case and set a credential field: 'secret' in .env file. ...`. Before, the log handler printed it as a warning, with `WARNING` in front, and wrapped a long notice over several lines at the width of the terminal. The line now has nothing in front and does not wrap, so a tool that runs this one as a child process can find it. This is the form that the Adobe credentials standard advises in its section "Lines on stderr". The notice still shows once per run, with the same message, also with `-q`, and the TUI still shows it once as a toast. Warnings, exit codes, stdout and the JSON output do not change.
+- The release workflow now builds the package in a job that installs no development package. The `build` job installs only the new `build` group of `uv.lock` (`hatchling>=1.27`), runs `uv build --no-build-isolation`, writes `SHA256SUMS` and keeps the files. It does not use the `setup-uv` cache and runs nothing after the build. The README link check and the smoke install of the wheel moved to a new job, `check-dist`, which installs only a small `readme` group. The `publish` job waits for `check-dist`. `publish` and `github-release` check that `SHA256SUMS` is the file that `build` wrote, and that `dist/packages` holds only the files it lists. Nothing in the tool changes.
+- The release workflow now builds into `dist/packages`, deletes the `.gitignore` that `uv build` writes there, and writes `SHA256SUMS` to `dist/` in the `build` job right after the build. The artifact is the one folder `dist/`, so the file travels with the built files. The upload job checks the files against it with `sha256sum -c` before the upload, and checks that `dist/packages` holds no other file, so the files on PyPI are the files that were built and tested. `SHA256SUMS` is not uploaded to PyPI. The GitHub release attaches that same file, and `verify` compares the release with it. Before, `SHA256SUMS` was written only after the upload. The check of PyPI in `verify` now waits only while PyPI does not list a built file yet. It fails at once when PyPI lists a file with another digest or a file that was not built. Before, it tried 10 times in both cases. Nothing in the tool changes.
+- The release process is now one rule: a signed `v<version>` tag on the merged release commit publishes to PyPI, with no further approval. `docs/development.md` said that the release waited for the maintainer to approve the `pypi` environment, which it did not. Before the upload, the release workflow now also checks that the tag is a signed, annotated tag on the tagged commit with a signature that GitHub has verified, that the tagged commit is on `main`, that `CHANGELOG.md` has a section for the version, and that the built wheel installs and runs `--version` and `--help`. After the upload, it checks that PyPI and the GitHub release hold the built files and that PyPI has an attestation for each one. Only a tag of the form `v*.*.*` starts it. `docs/development.md` now says what to do when a job fails after the upload. Nothing in the tool changes.
+
+### Security
+
+- The locked versions of four packages that the tool uses through its dependencies now have the fixes for known security issues: `anyio` 4.16.0, `certifi` 2026.11.20, `idna` 3.21 and `pygments` 2.21.0. The installed package does not pin them, so this matters for a checkout that uses `uv.lock`.
+
 ## [0.1.7] - 2026-11-30
 
 This release changes no lookup result and no exit code. The tool uses the same credential as 0.1.6.
@@ -215,7 +236,8 @@ Configuration and security
 - Control characters in audit data, e.g. terminal escape sequences in a component name, are replaced before any output, so they never reach your terminal.
 - The tool refreshes its access token before it expires and retries when the API limits the request rate.
 
-[Unreleased]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/brian-a-au/cja-audit-log-monitor/compare/v0.1.4...v0.1.5
