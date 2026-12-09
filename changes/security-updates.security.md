@@ -1,1 +1,0 @@
-- The locked versions of four packages that the tool uses through its dependencies now have the fixes for known security issues: `anyio` 4.16.0, `certifi` 2026.11.20, `idna` 3.21 and `pygments` 2.21.0. The installed package does not pin them, so this matters for a checkout that uses `uv.lock`.

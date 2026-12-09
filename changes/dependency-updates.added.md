@@ -1,1 +1,0 @@
-- Dependabot now checks the Python packages in `uv.lock` and the GitHub Actions once a week, and opens a pull request for each update. A new `dependency-review` workflow fails a pull request that adds a dependency with a known vulnerability of moderate severity or higher.
