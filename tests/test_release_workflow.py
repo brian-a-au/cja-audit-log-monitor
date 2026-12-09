@@ -130,6 +130,10 @@ REMOVE_GITIGNORE_COMMAND = "rm -f dist/packages/.gitignore"
 WRITE_SUMS = "Write SHA256SUMS"
 WRITE_SUMS_COMMAND = "cd dist/packages && sha256sum -- *.whl *.tar.gz > ../SHA256SUMS"
 CHECK_SUMS = "Check the files to upload against SHA256SUMS"
+SUMS_HASH_LINES = [
+    "sums_hash=$(sha256sum dist/SHA256SUMS | cut -d ' ' -f 1)",
+    'echo "sums_sha256=$sums_hash" >> "$GITHUB_OUTPUT"',
+]
 CHECK_DIST_SUMS = "Check the files against SHA256SUMS"
 VERIFY_SUMS = "Check the built files against SHA256SUMS"
 CHECK_SUMS_COMMANDS = [
@@ -489,7 +493,7 @@ def checksum_problems(workflow: dict[str, Any], job_name: str = "publish") -> li
                     problems.append(f"build: the step {name!r} has {key}")
             if command not in _commands(build[index]):
                 problems.append(f"build: the step does not run {command!r}")
-        if build[write].get("id") != "sums" or "sums_sha256=" not in "\n".join(
+        if build[write].get("id") != "sums" or not set(SUMS_HASH_LINES) <= set(
             _commands(build[write])
         ):
             problems.append("build: the SHA256SUMS step does not write the output sums_sha256")
@@ -525,10 +529,12 @@ def _upload_job_problems(jobs: dict[str, Any], job_name: str) -> list[str]:
     if download is None or check is None or upload is None:
         problems.append(f"{job_name}: no single download, check and upload step")
         return problems
-    if not download < check == upload - 1:
-        problems.append(
-            f"{job_name}: the check does not run after the download and right before the upload"
-        )
+    if not download + 1 == check == upload - 1:
+        problems.append(f"{job_name}: the download, the check and the upload are not in a row")
+    for index in (download, upload):
+        for key in ("if", "continue-on-error"):
+            if key in steps[index]:
+                problems.append(f"{job_name}: the download or upload step has {key}")
     if steps[download].get("with", {}).get("path") != "dist/":
         problems.append(f"{job_name}: the artifact is not downloaded to dist/")
     if job_name == "publish" and steps[upload].get("with", {}).get("packages-dir") != (
@@ -569,6 +575,29 @@ def _insert_between_check_and_upload(workflow: dict[str, Any], job_name: str) ->
     )
 
 
+def _download_step(workflow: dict[str, Any], job_name: str) -> dict[str, Any]:
+    return next(
+        s for s in workflow["jobs"][job_name]["steps"] if "download-artifact" in s.get("uses", "")
+    )
+
+
+def _upload_step(workflow: dict[str, Any], job_name: str) -> dict[str, Any]:
+    steps = workflow["jobs"][job_name]["steps"]
+    return next(
+        s
+        for s in steps
+        if "gh-action-pypi-publish" in s.get("uses", "") or s.get("name") == "Create GitHub release"
+    )
+
+
+def _insert_between_download_and_check(workflow: dict[str, Any], job_name: str) -> None:
+    steps = workflow["jobs"][job_name]["steps"]
+    steps.insert(
+        steps.index(_download_step(workflow, job_name)) + 1,
+        {"name": "Change the tools", "run": "echo /tmp/bin >> $GITHUB_PATH"},
+    )
+
+
 def _drop_line(workflow: dict[str, Any], job_name: str, start: str) -> None:
     """Remove the line that starts a block of the check, and the lines of that block."""
     step = _job_step(workflow, job_name, CHECK_SUMS)
@@ -592,6 +621,11 @@ MUTATIONS = {
     "comment_out_check": lambda w, j: _job_step(w, j, CHECK_SUMS).update(
         run="\n".join(f"# {line}" for line in _job_step(w, j, CHECK_SUMS)["run"].splitlines())
     ),
+    "step_between_download_and_check": _insert_between_download_and_check,
+    "upload_if": lambda w, j: _upload_step(w, j).update({"if": "always()"}),
+    "upload_continue": lambda w, j: _upload_step(w, j).update({"continue-on-error": True}),
+    "download_if": lambda w, j: _download_step(w, j).update({"if": False}),
+    "download_continue": lambda w, j: _download_step(w, j).update({"continue-on-error": True}),
     "check_if": lambda w, j: _job_step(w, j, CHECK_SUMS).update({"if": False}),
     "check_continue": lambda w, j: _job_step(w, j, CHECK_SUMS).update({"continue-on-error": True}),
     "job_continue": lambda w, j: w["jobs"][j].update({"continue-on-error": True}),
@@ -878,11 +912,11 @@ def test_the_release_docs_say_that_the_tag_publishes() -> None:
     assert '"Restrict release tag creation to owner"' in section
 
 
-UV_RUN = re.compile(r"uv run --no-project (?!.*--with)\S")
+UV_RUN = re.compile(r"uv run --no-project python\s")
 BUILD_UV_COMMANDS = (
     UV_RUN,
     re.compile(r"uv sync --locked --only-group build --no-install-project$"),
-    re.compile(r"uv build --no-build-isolation(\s|$)"),
+    re.compile(r"uv build --no-build-isolation --out-dir dist/packages$"),
 )
 CHECK_DIST_UV_COMMANDS = (
     re.compile(r"uv run --locked --only-group readme python scripts/check_pypi_readme_links\.py "),
@@ -891,13 +925,14 @@ CHECK_DIST_UV_COMMANDS = (
 )
 FORBIDDEN = re.compile(
     r"\buvx\b|\buv\s+tool\b|(?<!uv )\bpip3?\b|--with\b|--group[ =]|--all-|--extra|--dev"
+    r"|--only-dev|--only-group[ =]dev|(?<!\S)-w\b|\\$"
 )
 
 
 def uv_problems(job: dict[str, Any], allowed: tuple[re.Pattern[str], ...]) -> list[str]:
     """Each non-comment command of a job that calls uv in a way that is not allowed."""
     problems = []
-    for step in job["steps"]:
+    for step in job.get("steps", []):
         for line in _commands(step):
             if FORBIDDEN.search(line):
                 problems.append(f"forbidden: {line}")
@@ -938,6 +973,12 @@ def test_the_build_job_installs_no_development_package_and_runs_nothing_after_th
         "uv sync --locked --only-group build --group=dev --no-install-project",
         "uv run --no-project --group dev python y.py",
         "uv build",
+        "uv run --no-project script.py",
+        "uv run --no-project -w x python y.py",
+        "uv run --no-project python y.py --only-dev",
+        "uv sync --locked --only-group dev --no-install-project",
+        "uv build --no-build-isolation --out-dir dist/packages --build-isolation",
+        "uv run --no-project python y.py \\",
     ],
 )
 def test_the_build_allowlist_finds_a_call_that_may_install_a_development_package(
@@ -975,6 +1016,7 @@ def test_the_permissions_of_the_workflow_and_each_job(release) -> None:
         "github-release": {"contents": "write"},
         "verify": {"contents": "read"},
     }
+    assert set(release["jobs"]) == set(wanted) | {"ci"}
     for name, permissions in wanted.items():
         assert release["jobs"][name]["permissions"] == permissions, name
     assert "permissions" not in release["jobs"]["ci"]
@@ -1038,6 +1080,11 @@ def test_check_dist_checks_the_files_against_the_sums_of_the_build_before_it_use
 def test_verify_checks_sha256sums_against_the_hash_of_the_build_first(release) -> None:
     verify = release["jobs"]["verify"]
     first_run = next(s for s in verify["steps"] if "run" in s)
+    download = next(
+        i for i, s in enumerate(verify["steps"]) if "download-artifact" in s.get("uses", "")
+    )
+    assert verify["steps"][download + 1] is first_run
+    assert not {"if", "continue-on-error"} & set(verify["steps"][download])
     assert first_run["name"] == VERIFY_SUMS
     assert not {"if", "continue-on-error"} & set(first_run)
     assert first_run["env"] == {"SUMS_SHA256": "${{ needs.build.outputs.sums_sha256 }}"}
@@ -1140,3 +1187,63 @@ def test_every_checkout_keeps_no_credentials(release) -> None:
         for step in job.get("steps", []):
             if step.get("uses", "").startswith("actions/checkout@"):
                 assert step["with"]["persist-credentials"] is False, name
+
+
+def test_a_failing_sha256sum_stops_the_step_that_writes_the_hash(release, tmp_path) -> None:
+    _gnu_tools_or_skip(tmp_path)
+    packages = tmp_path / "dist" / "packages"
+    packages.mkdir(parents=True)
+    for name in (WHEEL, SDIST):
+        (packages / name).write_text(name, encoding="utf-8")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    # sha256sum works for the package files and fails for the hash of SHA256SUMS.
+    (tools / "sha256sum").write_text(
+        '#!/bin/sh\ncase "$*" in *dist/SHA256SUMS*) exit 1;; esac\nexec /usr/bin/env -i '
+        'PATH=/usr/bin:/bin sha256sum "$@"\n',
+        encoding="utf-8",
+    )
+    (tools / "sha256sum").chmod(0o755)
+    step = _named_step(release, "build", WRITE_SUMS)
+    env = {"PATH": f"{tools}:/usr/bin:/bin", "GITHUB_OUTPUT": str(tmp_path / "out.txt")}
+    script = step["run"]
+    result = _bash_step(tmp_path, script, env)
+    assert result.returncode != 0
+    assert "sums_sha256=" not in (tmp_path / "out.txt").read_text(encoding="utf-8")
+
+
+def test_jobs_after_the_build_run_no_uv_pip_or_tool_download(release) -> None:
+    for name in ("publish", "github-release", "verify"):
+        assert uv_problems(release["jobs"][name], ()) == [], name
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "uv run python scripts/check_pypi_readme_links.py x",
+        "uv run --locked --only-group readme --with x python scripts/check_pypi_readme_links.py x",
+        "uv sync --locked --only-group readme",
+        "uvx x",
+        "pip install x",
+        "uv run --locked --only-group dev python scripts/check_pypi_readme_links.py x",
+        'uv pip install --python "$RUNNER_TEMP/smoke" dist/packages/*.whl --extra dev',
+    ],
+)
+def test_the_check_dist_allowlist_finds_a_call_that_is_not_allowed(release, line) -> None:
+    workflow = copy.deepcopy(release)
+    _named_step(workflow, "check-dist", "Check the README links in the built packages")["run"] = (
+        line
+    )
+    assert uv_problems(workflow["jobs"]["check-dist"], CHECK_DIST_UV_COMMANDS) != []
+
+
+def test_the_no_cache_setup_uv_steps_are_in_build_and_check_dist_and_build_has_no_cache(
+    release,
+) -> None:
+    for name in ("build", "check-dist"):
+        steps = [s for s in release["jobs"][name]["steps"] if "setup-uv" in s.get("uses", "")]
+        assert len(steps) == 1, name
+        assert steps[0]["with"] == {"version": "0.13.6", "enable-cache": False}, name
+    for name, job in release["jobs"].items():
+        for step in job.get("steps", []):
+            assert "actions/cache" not in step.get("uses", ""), name
