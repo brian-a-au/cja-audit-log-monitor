@@ -4,7 +4,7 @@
 
 ```bash
 # Install with dev dependencies
-uv sync --all-extras
+uv sync
 ```
 
 This installs `pytest`, `pytest-asyncio`, `pytest-httpx`, `pytest-cov`, `pytest-xdist`, `pytest-timeout`, `hypothesis`, `ruff`, and `markdown-it-py` for the README link check alongside the runtime dependencies.

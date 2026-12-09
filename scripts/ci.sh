@@ -41,7 +41,7 @@ lint_and_test() {  # one Python version, in .ci/venv-VERSION
     local v=$1
     export UV_PROJECT_ENVIRONMENT=".ci/venv-$v"
     export COVERAGE_FILE=".ci/coverage-$v"
-    uv sync --quiet --all-extras --python "$v"
+    uv sync --quiet --python "$v"
     uv run --python "$v" ruff check src tests scripts
     uv run --python "$v" ruff format --check src tests scripts
     # shellcheck disable=SC2046
@@ -51,7 +51,7 @@ lint_and_test() {  # one Python version, in .ci/venv-VERSION
 floors() {  # the lowest direct dependency versions pyproject.toml allows
     rm -rf .ci/lowest
     uv venv --quiet .ci/lowest --python 3.11
-    uv pip install --quiet --python .ci/lowest --resolution lowest-direct -e ".[dev]"
+    uv pip install --quiet --python .ci/lowest --resolution lowest-direct --group dev -e .
     # shellcheck disable=SC2046
     .ci/lowest/bin/pytest $(pytest_opts lowest)
 }
@@ -59,7 +59,7 @@ floors() {  # the lowest direct dependency versions pyproject.toml allows
 newest() {  # the newest dependency versions
     rm -rf .ci/newest
     uv venv --quiet .ci/newest --python 3.14
-    uv pip install --quiet --python .ci/newest --resolution highest -e ".[dev]"
+    uv pip install --quiet --python .ci/newest --resolution highest --group dev -e .
     # shellcheck disable=SC2046
     .ci/newest/bin/pytest $(pytest_opts newest)
 }
@@ -68,7 +68,7 @@ build() {  # the version files, sdist and wheel, their README links, then instal
     rm -rf .ci/dist .ci/smoke
     uv run --no-project python scripts/check_version_sync.py
     uv build --quiet --out-dir .ci/dist
-    UV_PROJECT_ENVIRONMENT=.ci/venv-build uv run --quiet --locked --extra dev \
+    UV_PROJECT_ENVIRONMENT=.ci/venv-build uv run --quiet --locked \
         python scripts/check_pypi_readme_links.py .ci/dist/*.whl .ci/dist/*.tar.gz
     uv venv --quiet .ci/smoke
     uv pip install --quiet --python .ci/smoke .ci/dist/*.whl

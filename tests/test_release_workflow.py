@@ -62,7 +62,7 @@ GATES = {
     "the README links work on PyPI": (
         "build",
         "Check the README links in the built packages",
-        "uv run --locked --extra dev python scripts/check_pypi_readme_links.py"
+        "uv run --locked python scripts/check_pypi_readme_links.py"
         " dist/packages/*.whl dist/packages/*.tar.gz",
     ),
 }
@@ -343,14 +343,14 @@ def test_pull_requests_run_the_version_and_readme_gates() -> None:
     commands = _commands(build["steps"][version]) + _commands(build["steps"][readme])
     assert "uv run --no-project python scripts/check_version_sync.py" in commands
     assert (
-        "uv run --locked --extra dev python scripts/check_pypi_readme_links.py"
+        "uv run --locked python scripts/check_pypi_readme_links.py"
         " dist/*.whl dist/*.tar.gz" in commands
     )
     script = CI_SCRIPT.read_text(encoding="utf-8")
     body = script[script.index("build() {") : script.index("\n}\n", script.index("build() {"))]
     lines = [line.strip() for line in body.splitlines()]
     assert "uv run --no-project python scripts/check_version_sync.py" in lines
-    assert "UV_PROJECT_ENVIRONMENT=.ci/venv-build uv run --quiet --locked --extra dev \\" in lines
+    assert "UV_PROJECT_ENVIRONMENT=.ci/venv-build uv run --quiet --locked \\" in lines
     assert "python scripts/check_pypi_readme_links.py .ci/dist/*.whl .ci/dist/*.tar.gz" in lines
 
 
