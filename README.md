@@ -90,7 +90,7 @@ CLI commands write data to stdout and messages to stderr. Most of them accept `-
 ```bash
 git clone https://github.com/brian-a-au/cja-audit-log-monitor
 cd cja-audit-log-monitor
-uv sync --all-extras
+uv sync
 cp .env.example .env   # then add your credentials
 uv run cja-audit-log-monitor
 ```

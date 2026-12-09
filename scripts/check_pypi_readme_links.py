@@ -12,9 +12,9 @@ links. ``html.parser`` reads the ``href`` and ``src`` values of the HTML in it. 
 makes no network call.
 
 Usage:
-    uv run --locked --extra dev python scripts/check_pypi_readme_links.py \
+    uv run --locked python scripts/check_pypi_readme_links.py \
         dist/packages/*.whl dist/packages/*.tar.gz
-    uv run --locked --extra dev python scripts/check_pypi_readme_links.py README.md
+    uv run --locked python scripts/check_pypi_readme_links.py README.md
 """
 
 from __future__ import annotations

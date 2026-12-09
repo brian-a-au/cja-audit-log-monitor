@@ -129,7 +129,7 @@ jobs:
         # PyPI shows the README from the package metadata, where a relative link or image
         # is broken. Every target must be an anchor or an absolute https, http or mailto
         # URL. It installs the locked dev dependencies and makes no network call itself.
-        run: uv run --locked --extra dev python scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz
+        run: uv run --locked python scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz
       - name: Smoke test the installed wheel
         # A new environment with the built wheel. --version and --help make no call
         # to Adobe.
@@ -169,7 +169,7 @@ jobs:
           cut -d' ' -f3 dist/SHA256SUMS | sort > listed.txt
           find dist/packages -mindepth 1 -maxdepth 1 -printf '%f\n' | sort > present.txt
           diff listed.txt present.txt
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/packages/
 

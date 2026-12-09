@@ -28,9 +28,10 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: 0.13.6
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: uv sync --all-extras
+        run: uv sync
       - name: Lint
         run: uv run ruff check src tests scripts
       - name: Format
@@ -51,11 +52,12 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: 0.13.6
           python-version: "3.11"
       - name: Install the lowest allowed versions
         run: |
           uv venv .ci/lowest --python 3.11
-          uv pip install --python .ci/lowest --resolution lowest-direct -e ".[dev]"
+          uv pip install --python .ci/lowest --resolution lowest-direct --group dev -e .
       - name: Test
         run: .ci/lowest/bin/pytest -q -n auto
 
@@ -72,11 +74,12 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: 0.13.6
           python-version: "3.14"
       - name: Install the newest allowed versions
         run: |
           uv venv .ci/newest --python 3.14
-          uv pip install --python .ci/newest --resolution highest -e ".[dev]"
+          uv pip install --python .ci/newest --resolution highest --group dev -e .
       - name: Test
         run: .ci/newest/bin/pytest -q -n auto
 
@@ -92,12 +95,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.6
       - name: Check the version files agree
         run: uv run --no-project python scripts/check_version_sync.py
       - name: Build sdist and wheel
         run: uv build
       - name: Check the README links in the built packages
-        run: uv run --locked --extra dev python scripts/check_pypi_readme_links.py dist/*.whl dist/*.tar.gz
+        run: uv run --locked python scripts/check_pypi_readme_links.py dist/*.whl dist/*.tar.gz
       - name: Smoke test the wheel
         run: |
           uv venv /tmp/smoke
