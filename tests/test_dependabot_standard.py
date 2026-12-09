@@ -43,7 +43,7 @@ def test_review_script_matches_the_standard():
 def test_dev_tools_are_a_dependency_group_not_an_extra():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "optional-dependencies" not in project["project"]
-    group = {d.split(">")[0] for d in project["dependency-groups"]["dev"]}
+    group = {re.split(r"[<>=!~;\s\[]", d)[0] for d in project["dependency-groups"]["dev"]}
     assert set(TRUSTED) <= group
 
 
@@ -100,6 +100,16 @@ def test_auto_merge_workflow_runs_after_checks_with_job_level_concurrency():
         "actions": "read",
     }
     assert job["steps"][0]["with"]["ref"] == "main"
+    assert workflow["permissions"] == {"contents": "read"}
+    assert "pull_request" not in _on(workflow)
+    assert job["steps"][0]["with"]["persist-credentials"] is False
+    assert job["steps"][1]["with"] == {"version": "0.13.6", "enable-cache": False}
+    for guard in (
+        "workflow_run.event == 'pull_request'",
+        "workflow_run.conclusion == 'success'",
+        "head_repository.full_name == github.repository",
+    ):
+        assert guard in job["if"]
     assert "--apply" in _run(workflow, "review-and-merge")
     assert "APPROVE" not in AUTO_MERGE.read_text(encoding="utf-8")
 
