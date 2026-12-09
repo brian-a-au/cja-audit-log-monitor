@@ -48,6 +48,11 @@ dev = [
     "hypothesis>=6.100.0",
     "markdown-it-py>=3.0.0",
 ]
+# Only for the release workflow. The build job installs just this group, so no tool of
+# the group dev can change what it builds. It repeats the floor of [build-system].
+build = ["hatchling>=1.27"]
+# Only for the README link check in the release job check-dist.
+readme = ["markdown-it-py>=3.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/brian-a-au/cja-audit-log-monitor"
