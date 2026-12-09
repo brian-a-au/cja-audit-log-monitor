@@ -1,0 +1,1 @@
+- Dependabot no longer proposes `httpx` 0.29 or later. `pytest-httpx` accepts only `httpx` 0.28, so that update could not resolve and failed the weekly Dependabot run. Patch releases of `httpx` 0.28 still come. A test says when to remove this rule, once the locked `pytest-httpx` accepts `httpx` 0.29.
