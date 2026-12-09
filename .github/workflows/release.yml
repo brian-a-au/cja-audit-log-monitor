@@ -24,12 +24,21 @@ jobs:
     runs-on: ubuntu-latest
     # Longer than the waits of the retries below (about 17 minutes) plus the build.
     timeout-minutes: 40
+    permissions:
+      contents: read
+    # The hash of SHA256SUMS. The jobs that upload files compare the file they get with it.
+    outputs:
+      sums_sha256: ${{ steps.sums.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # the whole history, so the next steps can find main
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.6
+          # Another workflow writes that cache with development packages in it.
+          enable-cache: false
       - name: Check that CI ran
         # ci.yml skips its jobs in a private repository, and a skipped job counts
         # as passed for the job that calls it. Then no test ran, so stop here.
@@ -113,9 +122,13 @@ jobs:
             echo "CHANGELOG.md has no section for $VERSION"
             exit 1
           fi
+      - name: Install the build backend
+        # Only the group build of uv.lock: no development package is installed here.
+        run: uv sync --locked --only-group build --no-install-project
       - name: Build
-        # The packages go to dist/packages, the folder that the PyPI upload reads.
-        run: uv build --out-dir dist/packages
+        # The packages go to dist/packages, the folder that the PyPI upload reads. The
+        # backend comes from the environment above, not from a download.
+        run: uv build --no-build-isolation --out-dir dist/packages
       - name: Remove the .gitignore that uv build writes
         # dist/packages must hold only the packages, so that the check before the upload
         # sees every file that is there.
@@ -123,25 +136,13 @@ jobs:
       - name: Write SHA256SUMS
         # Right after the build, in dist/ and not in dist/packages, so that the PyPI upload
         # does not take it. It travels in the dist artifact, and the later jobs check the
-        # packages against it.
-        run: cd dist/packages && sha256sum -- *.whl *.tar.gz > ../SHA256SUMS
-      - name: Check the README links in the built packages
-        # PyPI shows the README from the package metadata, where a relative link or image
-        # is broken. Every target must be an anchor or an absolute https, http or mailto
-        # URL. It installs the locked dev dependencies and makes no network call itself.
-        run: uv run --locked python scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz
-      - name: Smoke test the installed wheel
-        # A new environment with the built wheel. --version and --help make no call
-        # to Adobe.
+        # packages against it. The output is its hash, so that a later job cannot replace
+        # the files and SHA256SUMS together without being found.
+        id: sums
         run: |
-          uv venv "$RUNNER_TEMP/smoke"
-          uv pip install --python "$RUNNER_TEMP/smoke" dist/packages/*.whl
-          shown=$("$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --version)
-          if [ "$shown" != "cja-audit-log-monitor, version $VERSION" ]; then
-            echo "The installed wheel says: $shown"
-            exit 1
-          fi
-          "$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --help
+          cd dist/packages && sha256sum -- *.whl *.tar.gz > ../SHA256SUMS
+          cd ../..
+          echo "sums_sha256=$(sha256sum dist/SHA256SUMS | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -149,9 +150,51 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  check-dist:
+    # Checks the files of the build job. These steps install packages from PyPI that uv.lock
+    # does not pin, so they run apart from the build and after it.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.6
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: Check the files against SHA256SUMS
+        run: (cd dist/packages && sha256sum --strict -c ../SHA256SUMS)
+      - name: Check the README links in the built packages
+        # PyPI shows the README from the package metadata, where a relative link or image
+        # is broken. Every target must be an anchor or an absolute https, http or mailto
+        # URL. It installs only the group readme and makes no network call itself.
+        run: uv run --locked --only-group readme python scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz
+      - name: Smoke test the installed wheel
+        # A new environment with the built wheel. --version and --help make no call
+        # to Adobe.
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          uv venv "$RUNNER_TEMP/smoke"
+          uv pip install --python "$RUNNER_TEMP/smoke" dist/packages/*.whl
+          shown=$("$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --version)
+          if [ "$shown" != "cja-audit-log-monitor, version $version" ]; then
+            echo "The installed wheel says: $shown"
+            exit 1
+          fi
+          "$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --help
+
   publish:
-    # Every gate is in ci or build. A gate that fails or is skipped stops the upload.
-    needs: [ci, build]
+    # Every gate is in ci, build or check-dist. A gate that fails or is skipped stops the
+    # upload.
+    needs: [ci, build, check-dist]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -163,8 +206,19 @@ jobs:
           path: dist/
       - name: Check the files to upload against SHA256SUMS
         # The upload takes every file in dist/packages. Each must be a file that the build
-        # job built and tested, and dist/packages must hold no other file, hidden or not.
+        # job built, and dist/packages must hold no other file, hidden or not. SHA256SUMS
+        # itself must be the file that the build job wrote.
+        env:
+          SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
         run: |
+          if [ -z "$SUMS_SHA256" ]; then
+            echo "The build job gave no hash for SHA256SUMS"
+            exit 1
+          fi
+          if [ "$(sha256sum dist/SHA256SUMS | cut -d ' ' -f 1)" != "$SUMS_SHA256" ]; then
+            echo "SHA256SUMS is not the file that the build job wrote"
+            exit 1
+          fi
           (cd dist/packages && sha256sum --strict -c ../SHA256SUMS)
           cut -d' ' -f3 dist/SHA256SUMS | sort > listed.txt
           find dist/packages -mindepth 1 -maxdepth 1 -printf '%f\n' | sort > present.txt
@@ -174,7 +228,7 @@ jobs:
           packages-dir: dist/packages/
 
   github-release:
-    needs: publish
+    needs: [build, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -184,12 +238,30 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: Check the files to upload against SHA256SUMS
+        # The upload takes every file in dist/packages. Each must be a file that the build
+        # job built, and dist/packages must hold no other file, hidden or not. SHA256SUMS
+        # itself must be the file that the build job wrote.
+        env:
+          SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
+        run: |
+          if [ -z "$SUMS_SHA256" ]; then
+            echo "The build job gave no hash for SHA256SUMS"
+            exit 1
+          fi
+          if [ "$(sha256sum dist/SHA256SUMS | cut -d ' ' -f 1)" != "$SUMS_SHA256" ]; then
+            echo "SHA256SUMS is not the file that the build job wrote"
+            exit 1
+          fi
+          (cd dist/packages && sha256sum --strict -c ../SHA256SUMS)
+          cut -d' ' -f3 dist/SHA256SUMS | sort > listed.txt
+          find dist/packages -mindepth 1 -maxdepth 1 -printf '%f\n' | sort > present.txt
+          diff listed.txt present.txt
       - name: Create GitHub release
         # Attaches the built files and the SHA256SUMS that the build job wrote.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist/packages && sha256sum --strict -c ../SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" dist/packages/* dist/SHA256SUMS --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md for details."
 
   verify:

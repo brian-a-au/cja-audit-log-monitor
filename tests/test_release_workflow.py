@@ -53,17 +53,21 @@ GATES = {
         "Check the version files agree",
         "uv run --no-project python scripts/check_version_sync.py",
     ),
-    "the package builds once": ("build", "Build", "uv build --out-dir dist/packages"),
-    "the installed wheel works": (
+    "the package builds once": (
         "build",
+        "Build",
+        "uv build --no-build-isolation --out-dir dist/packages",
+    ),
+    "the installed wheel works": (
+        "check-dist",
         "Smoke test the installed wheel",
         '"$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --help',
     ),
     "the README links work on PyPI": (
-        "build",
+        "check-dist",
         "Check the README links in the built packages",
-        "uv run --locked python scripts/check_pypi_readme_links.py"
-        " dist/packages/*.whl dist/packages/*.tar.gz",
+        "uv run --locked --only-group readme python"
+        " scripts/check_pypi_readme_links.py dist/packages/*.whl dist/packages/*.tar.gz",
     ),
 }
 # Each gate may pin more commands than the one in GATES. All must be on lines that are not
@@ -78,8 +82,9 @@ MORE_GATE_COMMANDS = {
     "the installed wheel works": [
         'uv venv "$RUNNER_TEMP/smoke"',
         'uv pip install --python "$RUNNER_TEMP/smoke" dist/packages/*.whl',
+        'version="${GITHUB_REF_NAME#v}"',
         'shown=$("$RUNNER_TEMP/smoke/bin/cja-audit-log-monitor" --version)',
-        'if [ "$shown" != "cja-audit-log-monitor, version $VERSION" ]; then',
+        'if [ "$shown" != "cja-audit-log-monitor, version $version" ]; then',
     ],
 }
 # The only gate with an ``if``: it runs, and fails, when the CI jobs were skipped.
@@ -109,7 +114,6 @@ AFTER_UPLOAD = [
 ]
 # The GitHub release: the check of the files and the release with the build's SHA256SUMS.
 GITHUB_RELEASE = [
-    "(cd dist/packages && sha256sum --strict -c ../SHA256SUMS)",
     'gh release create "$GITHUB_REF_NAME" dist/packages/* dist/SHA256SUMS',
 ]
 # The build job builds into dist/packages, the folder that the PyPI upload reads, removes
@@ -122,6 +126,8 @@ WRITE_SUMS = "Write SHA256SUMS"
 WRITE_SUMS_COMMAND = "cd dist/packages && sha256sum -- *.whl *.tar.gz > ../SHA256SUMS"
 CHECK_SUMS = "Check the files to upload against SHA256SUMS"
 CHECK_SUMS_COMMANDS = [
+    'if [ -z "$SUMS_SHA256" ]; then',
+    'if [ "$(sha256sum dist/SHA256SUMS | cut -d \' \' -f 1)" != "$SUMS_SHA256" ]; then',
     "(cd dist/packages && sha256sum --strict -c ../SHA256SUMS)",
     "cut -d' ' -f3 dist/SHA256SUMS | sort > listed.txt",
     "find dist/packages -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort > present.txt",
@@ -231,7 +237,8 @@ def test_the_upload_job_uses_the_pypi_environment_and_trusted_publishing(release
 
 def test_the_upload_job_waits_for_every_gate(release) -> None:
     jobs = release["jobs"]
-    assert set(_needs(jobs["publish"])) == {"ci", "build"}
+    assert set(_needs(jobs["publish"])) == {"ci", "build", "check-dist"}
+    assert "build" in _needs(jobs["check-dist"])
     assert "ci" in _all_needs(jobs, "build")
     assert jobs["ci"]["uses"] == "./.github/workflows/ci.yml"
 
@@ -292,7 +299,8 @@ def _remove_step(workflow: dict[str, Any]) -> None:
 
 
 def _build_step(workflow: dict[str, Any], gate: str) -> dict[str, Any]:
-    return next(s for s in workflow["jobs"]["build"]["steps"] if s.get("name") == GATES[gate][1])
+    job, name = GATES[gate][:2]
+    return next(s for s in workflow["jobs"][job]["steps"] if s.get("name") == name)
 
 
 NEW_GATES = ["the version files agree", "the README links work on PyPI"]
@@ -307,7 +315,7 @@ NEW_GATES = ["the version files agree", "the README links work on PyPI"]
         ),
         lambda w, g: _build_step(w, g).update({"if": False}),
         lambda w, g: _build_step(w, g).update({"continue-on-error": True}),
-        lambda w, g: w["jobs"]["build"]["steps"].remove(_build_step(w, g)),
+        lambda w, g: w["jobs"][GATES[g][0]]["steps"].remove(_build_step(w, g)),
     ],
     ids=["comment_out", "step_if", "step_continue", "remove_step"],
 )
@@ -323,12 +331,12 @@ def test_a_version_or_readme_gate_that_no_longer_stops_the_upload_is_found(
 def test_the_version_gate_runs_before_the_build_and_the_readme_gate_on_the_built_files(
     release,
 ) -> None:
-    steps = release["jobs"]["build"]["steps"]
-    names = [s.get("name") for s in steps]
-    upload = next(i for i, s in enumerate(steps) if "upload-artifact" in s.get("uses", ""))
+    names = [s.get("name") for s in release["jobs"]["build"]["steps"]]
     assert names.index(GATES["the version files agree"][1]) < names.index("Build")
-    readme = names.index(GATES["the README links work on PyPI"][1])
-    assert names.index("Build") < readme < upload
+    steps = release["jobs"]["check-dist"]["steps"]
+    names = [s.get("name") for s in steps]
+    download = next(i for i, s in enumerate(steps) if "download-artifact" in s.get("uses", ""))
+    assert download < names.index(GATES["the README links work on PyPI"][1])
 
 
 def test_pull_requests_run_the_version_and_readme_gates() -> None:
@@ -380,14 +388,24 @@ def test_the_built_files_are_the_uploaded_files(release) -> None:
     steps = jobs["build"]["steps"]
     uploaded = [step for step in steps if "upload-artifact" in step.get("uses", "")]
     assert [step["with"]["name"] for step in uploaded] == ["dist"]
-    for name in ("publish", "github-release", "verify"):
+    for name in ("check-dist", "publish", "github-release", "verify"):
         downloads = [s for s in jobs[name]["steps"] if "download-artifact" in s.get("uses", "")]
         assert [step["with"]["name"] for step in downloads] == ["dist"], name
         assert "uv build" not in _runs(jobs[name]), name
 
 
 def test_the_github_release_comes_after_the_upload_and_has_checksums(release) -> None:
-    assert _needs(release["jobs"]["github-release"]) == ["publish"]
+    assert set(_needs(release["jobs"]["github-release"])) == {"build", "publish"}
+    for key in ("if", "continue-on-error"):
+        assert key not in _named_step(release, "github-release", CHECK_SUMS), key
+    github_release = release["jobs"]["github-release"]["steps"]
+    names = [s.get("name") for s in github_release]
+    assert names.index(CHECK_SUMS) < names.index("Create GitHub release")
+    assert _named_step(release, "github-release", CHECK_SUMS)["env"] == {
+        "SUMS_SHA256": "${{ needs.build.outputs.sums_sha256 }}"
+    }
+    for command in CHECK_SUMS_COMMANDS:
+        assert command in _commands(_named_step(release, "github-release", CHECK_SUMS))
     assert after_upload_problems(release, "github-release", GITHUB_RELEASE) == []
 
 
@@ -460,6 +478,13 @@ def checksum_problems(workflow: dict[str, Any]) -> list[str]:
                     problems.append(f"build: the step {name!r} has {key}")
             if command not in _commands(build[index]):
                 problems.append(f"build: the step does not run {command!r}")
+        if build[write].get("id") != "sums" or "sums_sha256=" not in "\n".join(
+            _commands(build[write])
+        ):
+            problems.append("build: the SHA256SUMS step does not write the output sums_sha256")
+        outputs = jobs["build"].get("outputs", {})
+        if outputs != {"sums_sha256": "${{ steps.sums.outputs.sums_sha256 }}"}:
+            problems.append(f"build: the outputs are {outputs!r}")
         path = build[upload].get("with", {}).get("path")
         if path != "dist/":
             problems.append(f"build: the artifact path is {path!r}, not the one folder dist/")
@@ -483,6 +508,8 @@ def checksum_problems(workflow: dict[str, Any]) -> list[str]:
     for key in ("if", "continue-on-error"):
         if key in steps[check]:
             problems.append(f"publish: the step {CHECK_SUMS!r} has {key}")
+    if steps[check].get("env") != {"SUMS_SHA256": "${{ needs.build.outputs.sums_sha256 }}"}:
+        problems.append("publish: the check does not get the hash of SHA256SUMS from build")
     for command in CHECK_SUMS_COMMANDS:
         if command not in _commands(steps[check]):
             problems.append(f"publish: the check does not run {command!r}")
@@ -601,14 +628,14 @@ def test_the_build_steps_and_the_upload_check_work_together(
     packages.mkdir(parents=True)
     for name in (WHEEL, SDIST, ".gitignore"):
         (packages / name).write_text(name, encoding="utf-8")
-    env = {"PATH": "/usr/bin:/bin"}
+    env = {"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(tmp_path / "out.txt")}
     for name in (REMOVE_GITIGNORE, WRITE_SUMS):
         result = _bash_step(tmp_path, _named_step(release, "build", name)["run"], env)
         assert result.returncode == 0, result.stderr
     assert not (packages / ".gitignore").exists()
     if extra:
         (packages / extra).write_text("not built", encoding="utf-8")
-    result = _bash_step(tmp_path, _publish_step(release, CHECK_SUMS)["run"], env)
+    result = _bash_step(tmp_path, _publish_step(release, CHECK_SUMS)["run"], _hash_env(tmp_path))
     assert (result.returncode == 0) is passed, result.stdout + result.stderr
 
 
@@ -778,3 +805,118 @@ def test_the_release_docs_say_that_the_tag_publishes() -> None:
     assert "An unattended run, such as a scheduled job, never publishes." in section
     assert '"Protect release tags"' in section
     assert '"Restrict release tag creation to owner"' in section
+
+
+def _job_text(workflow: dict[str, Any], name: str) -> str:
+    return yaml.safe_dump(workflow["jobs"][name])
+
+
+def test_the_build_job_installs_no_development_package_and_runs_nothing_after_the_build(
+    release,
+) -> None:
+    build = release["jobs"]["build"]
+    text = _job_text(release, "build")
+    for banned in ("--dev", "--all-extras", "--extra", "uvx", "--group dev", "--all-groups"):
+        assert banned not in text, banned
+    assert "uv sync --locked --only-group build --no-install-project" in _runs(build)
+    assert "uv build --no-build-isolation" in _runs(build)
+    setup = next(s for s in build["steps"] if "setup-uv" in s.get("uses", ""))
+    assert setup["with"] == {"version": "0.13.6", "enable-cache": False}
+    steps = build["steps"]
+    built = next(i for i, s in enumerate(steps) if s.get("name") == "Build")
+    after = [s.get("name") or s.get("uses", "").split("@")[0] for s in steps[built + 1 :]]
+    assert after == [REMOVE_GITIGNORE, WRITE_SUMS, "actions/upload-artifact"]
+    for step in steps[built + 1 :]:
+        assert "uv " not in str(step.get("run", "")).replace("sha256sum", ""), step
+
+
+def test_the_checking_jobs_read_only_and_use_the_pinned_uv_without_a_cache(release) -> None:
+    for name in ("build", "check-dist"):
+        job = release["jobs"][name]
+        assert job["permissions"] == {"contents": "read"}, name
+        setup = next(s for s in job["steps"] if "setup-uv" in s.get("uses", ""))
+        assert setup["uses"].startswith(
+            "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
+        )
+        assert setup["with"] == {"version": "0.13.6", "enable-cache": False}, name
+    assert _needs(release["jobs"]["check-dist"]) == ["build"]
+
+
+def test_check_dist_installs_only_the_readme_group_and_no_dev_group(release) -> None:
+    text = _job_text(release, "check-dist")
+    for banned in ("--dev", "--all-extras", "--extra", "uvx", "--group dev", "--all-groups"):
+        assert banned not in text, banned
+    assert "uv sync" not in text
+    assert "--only-group readme" in text
+
+
+def test_the_groups_of_the_project() -> None:
+    import tomllib
+
+    groups = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "dependency-groups"
+    ]
+    assert groups["build"] == ["hatchling>=1.27"]
+    assert groups["readme"] == ["markdown-it-py>=3.0.0"]
+
+
+def test_the_jobs_that_upload_files_need_build_and_fail_without_its_hash(release) -> None:
+    for name in ("publish", "github-release"):
+        job = release["jobs"][name]
+        assert "build" in _needs(job), name
+        step = _named_step(release, name, CHECK_SUMS)
+        assert step["env"] == {"SUMS_SHA256": "${{ needs.build.outputs.sums_sha256 }}"}
+
+
+def _hash_env(tmp_path: Path, sums: str | None = None) -> dict[str, str]:
+    value = sums
+    if value is None:
+        out = subprocess.run(  # noqa: S603
+            ["sha256sum", "dist/SHA256SUMS"],  # noqa: S607
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        value = out.stdout.split()[0]
+    return {"PATH": "/usr/bin:/bin", "SUMS_SHA256": value}
+
+
+@pytest.mark.parametrize("job_name", ["publish", "github-release"])
+@pytest.mark.parametrize(
+    ("hash_of", "passed"),
+    [("real", True), ("", False), ("0" * 64, False)],
+    ids=["same_hash", "empty_hash", "another_hash"],
+)
+def test_the_check_of_an_upload_job_compares_sha256sums_with_the_hash_of_the_build(
+    release, tmp_path, job_name, hash_of, passed
+) -> None:
+    _gnu_tools_or_skip(tmp_path)
+    packages = tmp_path / "dist" / "packages"
+    packages.mkdir(parents=True)
+    for name in (WHEEL, SDIST):
+        (packages / name).write_text(name, encoding="utf-8")
+    env = {"PATH": "/usr/bin:/bin"}
+    result = _bash_step(tmp_path, _named_step(release, "build", WRITE_SUMS)["run"], env)
+    assert result.returncode == 0, result.stderr
+    env = _hash_env(tmp_path, None if hash_of == "real" else hash_of)
+    step = _named_step(release, job_name, CHECK_SUMS)
+    result = _bash_step(tmp_path, step["run"], env)
+    assert (result.returncode == 0) is passed, result.stdout + result.stderr
+    if not passed:
+        # A later job that rewrites both the files and SHA256SUMS is also found.
+        assert "SHA256SUMS" in result.stdout
+
+
+def test_the_build_job_writes_the_hash_of_sha256sums_as_an_output(release, tmp_path) -> None:
+    _gnu_tools_or_skip(tmp_path)
+    packages = tmp_path / "dist" / "packages"
+    packages.mkdir(parents=True)
+    for name in (WHEEL, SDIST):
+        (packages / name).write_text(name, encoding="utf-8")
+    output = tmp_path / "out.txt"
+    env = {"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(output)}
+    result = _bash_step(tmp_path, _named_step(release, "build", WRITE_SUMS)["run"], env)
+    assert result.returncode == 0, result.stderr
+    want = _hash_env(tmp_path)["SUMS_SHA256"]
+    assert output.read_text(encoding="utf-8") == f"sums_sha256={want}\n"
