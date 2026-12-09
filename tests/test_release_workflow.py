@@ -619,8 +619,9 @@ def _gnu_tools_or_skip(tmp_path: Path) -> None:
     [(None, True), (".hidden", False), ("other.whl", False)],
     ids=["only_the_built_files", "a_hidden_file_was_added", "a_file_was_added"],
 )
+@pytest.mark.parametrize("job_name", ["publish", "github-release"])
 def test_the_build_steps_and_the_upload_check_work_together(
-    release, tmp_path, extra, passed
+    release, tmp_path, extra, passed, job_name
 ) -> None:
     """Run the build steps after the build, then the check of the upload job, in bash."""
     _gnu_tools_or_skip(tmp_path)
@@ -635,7 +636,8 @@ def test_the_build_steps_and_the_upload_check_work_together(
     assert not (packages / ".gitignore").exists()
     if extra:
         (packages / extra).write_text("not built", encoding="utf-8")
-    result = _bash_step(tmp_path, _publish_step(release, CHECK_SUMS)["run"], _hash_env(tmp_path))
+    step = _named_step(release, job_name, CHECK_SUMS)
+    result = _bash_step(tmp_path, step["run"], _hash_env(tmp_path))
     assert (result.returncode == 0) is passed, result.stdout + result.stderr
 
 
@@ -920,3 +922,10 @@ def test_the_build_job_writes_the_hash_of_sha256sums_as_an_output(release, tmp_p
     assert result.returncode == 0, result.stderr
     want = _hash_env(tmp_path)["SUMS_SHA256"]
     assert output.read_text(encoding="utf-8") == f"sums_sha256={want}\n"
+
+
+def test_every_checkout_keeps_no_credentials(release) -> None:
+    for name, job in release["jobs"].items():
+        for step in job.get("steps", []):
+            if step.get("uses", "").startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, name
